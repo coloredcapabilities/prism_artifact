@@ -1,0 +1,658 @@
+
+========================================================================
+=== 2026-12-18 18:48:08 basic_test
+========================================================================
+sgx_create_enclave: loaded at 0x41400000 (align=22, sz=0x400000, filesz=0x53a8)
+sgx_create_enclave: ioctl CREATE (uaddr=0x41400000, sz=0x316000, relocs_off=0x4c00, relocs_sz=0x500, text_vma=0x1000, pvt_slots=0)
+Enclave created (eid=32768)
+
+[1] ecall_benign (expect SGX_SUCCESS)
+[enclave] benign ecall completed
+    -> SGX_SUCCESS (0x0)
+    PASS
+
+[2] ecall_fault (expect ENCLAVE_LOST = fault caught by HMM)
+[enclave] fault ecall: about to make an out-of-bounds access
+    -> SGX_ERROR_ENCLAVE_LOST (fault caught) (0x4)
+    PASS (in-enclave fault contained, host survived)
+
+[3] ecall_benign again (expect SGX_SUCCESS = enclave reusable)
+[enclave] benign ecall completed
+    -> SGX_SUCCESS (0x0)
+    PASS
+
+[4] ecall_touch(off=0x200000) before unmap (expect SGX_SUCCESS)
+[enclave] touch ok
+    -> SGX_SUCCESS (0x0)
+    PASS
+
+[5] host mprotect(enclave page 0x41600000, PROT_NONE) -> 0; ecall_touch (expect ENCLAVE_LOST = page fault caught by HMM)
+    -> SGX_ERROR_ENCLAVE_LOST (fault caught) (0x4)
+    PASS (OS-induced page fault contained by HMM, host survived)
+
+[6] host restores protection (mprotect RW -> 0); ecall_touch (expect ENCLAVE_LOST: revoked PTE is not lazily refilled)
+    -> SGX_ERROR_ENCLAVE_LOST (fault caught) (0x4)
+    PASS (page stays revoked until the OS remaps it explicitly)
+
+[7] ecall_benign again (expect SGX_SUCCESS)
+[enclave] benign ecall completed
+    -> SGX_SUCCESS (0x0)
+    PASS
+
+Enclave destroyed
+=== ALL PASS ===
+app exit=0
+BASIC TEST: PASS
+
+========================================================================
+=== 2026-12-18 18:48:12 isolation_test
+========================================================================
+sgx_create_enclave: loaded at 0x41400000 (align=22, sz=0x400000, filesz=0x1030)
+sgx_create_enclave: ioctl CREATE (uaddr=0x41400000, sz=0x202000, relocs_off=0xf18, relocs_sz=0x50, text_vma=0x1000, pvt_slots=0)
+sgx_create_enclave: loaded at 0x41800000 (align=22, sz=0x400000, filesz=0x1030)
+sgx_create_enclave: ioctl CREATE (uaddr=0x41800000, sz=0x202000, relocs_off=0xf18, relocs_sz=0x50, text_vma=0x1000, pvt_slots=0)
+A: eid=65536 region 0x41400000 (+0x400000)   B: eid=98304 region 0x41800000
+[enclave] secret written, hue capability handed to host
+
+[0] ecall_set_secret(A) -> 0x0, leaked cap 0x41401030
+    PASS A wrote its secret and leaked a hue capability
+
+[1] host reads A's memory through its own mapping (hue-less capability)
+    PASS SIGBUS (HAM denial)
+
+[2] host uses the leaked hue capability while A is idle
+    PASS SIGBUS (HAM denial)
+
+[3] enclave A reads enclave B's memory through a host pointer
+    -> 0x4
+    PASS denied (HMM caught the cross-enclave access)
+
+[4] A's secret intact after the attempts
+    PASS secret intact, A still usable after the caught fault
+
+[5] destroy A (HMM scrubs the region and retires hue A; kernel unmaps it), then host uses the leaked capability
+    PASS SIGSEGV (no mapping)
+
+[6] enclave B still works
+[enclave] secret written, hue capability handed to host
+    PASS B runs normally after A's destruction
+
+=== ALL PASS ===
+app exit=0
+ISOLATION TEST: PASS
+
+========================================================================
+=== 2026-12-18 18:48:17 stress_test
+========================================================================
+=== PRISM stress test ===
+Enclave: ./stress_enclave.so
+Duration: 30 seconds
+sgx_create_enclave: loaded at 0x41400000 (align=22, sz=0x400000, filesz=0x5748)
+sgx_create_enclave: ioctl CREATE (uaddr=0x41400000, sz=0x317000, relocs_off=0x50b8, relocs_sz=0x438, text_vma=0x1000, pvt_slots=0)
+sgx_create_enclave: loaded at 0x41800000 (align=22, sz=0x400000, filesz=0x5748)
+sgx_create_enclave: ioctl CREATE (uaddr=0x41800000, sz=0x317000, relocs_off=0x50b8, relocs_sz=0x438, text_vma=0x1000, pvt_slots=0)
+created A (eid=131072) B (eid=163840)
+Phase 1: stress loop (A and B)...
+rounds=87 ecalls=348 ocalls=1392 intr_resumes=987
+rounds=181 ecalls=724 ocalls=2896 intr_resumes=2050
+rounds=275 ecalls=1100 ocalls=4400 intr_resumes=3112
+rounds=368 ecalls=1472 ocalls=5888 intr_resumes=4172
+rounds=462 ecalls=1848 ocalls=7392 intr_resumes=5233
+rounds=554 ecalls=2216 ocalls=8864 intr_resumes=6279
+Phase 1 complete: rounds=554
+Phase 2: destroy A, create C, stress with B and C...
+sgx_create_enclave: loaded at 0x41c00000 (align=22, sz=0x400000, filesz=0x5748)
+sgx_create_enclave: ioctl CREATE (uaddr=0x41c00000, sz=0x317000, relocs_off=0x50b8, relocs_sz=0x438, text_vma=0x1000, pvt_slots=0)
+created C (eid=196608)
+Phase 2 complete: rounds=138
+rounds=692
+ecalls=2768
+ocalls=11072
+intr_resumes=7860
+failures=0
+=== ALL PASS ===
+app exit=0
+STRESS TEST: PASS
+
+========================================================================
+=== 2026-12-18 18:48:59 abuse_test
+========================================================================
+=== HMM/kernel robustness test for /dev/tee ===
+Enclave: ./abuse_enclave.so
+
+[1] size not a page multiple (3 pages + 1 byte) -> expect failure
+    -> ioctl failed (errno=22, Invalid argument) : PASS
+[2] enclave too small (2 pages) -> expect failure
+    -> ioctl failed (errno=1, Operation not permitted) : PASS
+[3] cap_relocs_size not multiple of 40 -> expect failure
+    -> ioctl failed (errno=1, Operation not permitted) : PASS
+[4] relocs table outside measured code pages -> expect failure
+    -> ioctl failed (errno=1, Operation not permitted) : PASS
+[5] relocs entry destination outside region -> expect failure
+    -> ioctl failed (errno=1, Operation not permitted) : PASS
+[6] relocs entry target out of bounds -> expect failure
+    -> ioctl failed (errno=1, Operation not permitted) : PASS
+[7] relocs destination not 16-byte aligned -> expect failure
+    -> ioctl failed (errno=1, Operation not permitted) : PASS
+[8] tic_static_size = ~0ULL (huge) -> expect handled gracefully
+    -> ioctl failed (errno=1, Operation not permitted) : PASS
+[9] GEN_ATT abuse cases
+    [9a] GEN_ATT on fresh fd (no enclave) with otype 0 -> expect failure
+        -> failed (errno=22, Invalid argument) : PASS
+    [9b] Create valid enclave via sgx_create_enclave
+sgx_create_enclave: loaded at 0x41c00000 (align=22, sz=0x400000, filesz=0xf20)
+sgx_create_enclave: ioctl CREATE (uaddr=0x41c00000, sz=0x201000, relocs_off=0xe40, relocs_sz=0x28, text_vma=0x1000, pvt_slots=0)
+        -> enclave created (eid=229376, fd=3)
+    [9c] GEN_ATT with wrong otype (otype ^ (1<<15)) -> expect failure
+        -> failed (errno=22, Invalid argument) : PASS
+    [9d] GEN_ATT with wrong otype (otype + 1) -> expect failure
+        -> failed (errno=22, Invalid argument) : PASS
+    [9e] GEN_ATT with correct otype -> expect success
+        -> succeeded, signature non-zero : PASS
+[10] Double create on same fd -> expect EBUSY
+sgx_create_enclave: loaded at 0x42000000 (align=22, sz=0x400000, filesz=0xf20)
+sgx_create_enclave: ioctl CREATE (uaddr=0x42000000, sz=0x201000, relocs_off=0xe40, relocs_sz=0x28, text_vma=0x1000, pvt_slots=0)
+    -> ioctl failed with EBUSY (errno=16, Device busy) : PASS
+[11] Create valid enclave and call ecall_benign -> expect SGX_SUCCESS
+sgx_create_enclave: loaded at 0x42400000 (align=22, sz=0x400000, filesz=0xf20)
+sgx_create_enclave: ioctl CREATE (uaddr=0x42400000, sz=0x201000, relocs_off=0xe40, relocs_sz=0x28, text_vma=0x1000, pvt_slots=0)
+[enclave] benign ecall completed
+    -> enclave created, ecall succeeded, enclave destroyed : PASS
+
+=== ALL PASS ===
+app exit=0
+ABUSE TEST: PASS
+
+========================================================================
+=== 2026-12-18 18:49:07 attest_test
+========================================================================
+sgx_create_enclave: loaded at 0x41400000 (align=22, sz=0x400000, filesz=0x51f8)
+sgx_create_enclave: ioctl CREATE (uaddr=0x41400000, sz=0x316000, relocs_off=0x4b28, relocs_sz=0x460, text_vma=0x1000, pvt_slots=0)
+sgx_create_enclave: measured bytes written to /root/attest_test/measured.bin (64 header + 23 pages)
+sgx_create_enclave: measurement = 5618f628e80131d1b24a80b028fc1236a8538e90042600b69135c25b12f6a8eb
+sgx_create_enclave: loaded at 0x41800000 (align=22, sz=0x400000, filesz=0x51f8)
+sgx_create_enclave: ioctl CREATE (uaddr=0x41800000, sz=0x316000, relocs_off=0x4b28, relocs_sz=0x460, text_vma=0x1000, pvt_slots=0)
+sgx_create_enclave: measured bytes written to /root/attest_test/measured.bin (64 header + 23 pages)
+sgx_create_enclave: measurement = 5618f628e80131d1b24a80b028fc1236a8538e90042600b69135c25b12f6a8eb
+=== PRISM attestation test ===
+Enclave 1 created (eid=0x50000)
+ATTEST create_measurement=5618f628e80131d1b24a80b028fc1236a8538e90042600b69135c25b12f6a8eb
+ATTEST otype=0x50000
+ATTEST chal=88c61c41738dd4418124de777b71c0a8cad363cd29a63a0ebb5a15491948037e
+ATTEST measurement=5618f628e80131d1b24a80b028fc1236a8538e90042600b69135c25b12f6a8eb
+ATTEST hmm_measurement=690983a692d1fa739b26dfa4ac85c2d427e111af29c3291646361fb0233cc77e
+ATTEST sig=36e59c0d56b3d00c35d746329cea2e2882b7c94ac7c8432216a6c0d2ad55a35a4b000f87ac42232e3c367562215b64171b4ab8bb6b1d4096b42f448ec4279d05
+ATTEST pubkey=d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a
+    [1] report for own enclave, non-zero signature : PASS
+    [2] report measurement == create measurement : PASS
+ATTEST otype=0x50000
+ATTEST chal=f4dc5de388e449ff429e1efb496296fd7df367e67836678f2d7ec5cd76faf66f
+ATTEST measurement=5618f628e80131d1b24a80b028fc1236a8538e90042600b69135c25b12f6a8eb
+ATTEST hmm_measurement=690983a692d1fa739b26dfa4ac85c2d427e111af29c3291646361fb0233cc77e
+ATTEST sig=300322b9556e40f81adc9124aad552bbef8c979d18a654ac37a6b3e23d99a5ea0c9181ebd25dca534a538ec8ce7be8f09a351e6acb48deb9d2fdfdc171c0f304
+ATTEST pubkey=d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a
+    [3] different challenge -> different signature : PASS
+    [4] same challenge -> same signature : PASS
+    [5] HMM measurement identical across reports : PASS
+Enclave 2 created (eid=0x58000)
+ATTEST otype=0x58000
+ATTEST chal=88c61c41738dd4418124de777b71c0a8cad363cd29a63a0ebb5a15491948037e
+ATTEST measurement=5618f628e80131d1b24a80b028fc1236a8538e90042600b69135c25b12f6a8eb
+ATTEST hmm_measurement=690983a692d1fa739b26dfa4ac85c2d427e111af29c3291646361fb0233cc77e
+ATTEST sig=d67053ab0cf99b53ccb4f078f76d5c07e7042d415a6702a38025de6ea368811183b965f2d33966ac2cf6179cf8f88449f6ef31d220467389689650224963770c
+ATTEST pubkey=d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a
+    [6] second enclave: same measurement, own otype, different signature : PASS
+[enclave] attested enclave entered
+[enclave] attested enclave entered
+    [7] both enclaves entered : PASS
+Summary: 7 passed, 0 failed
+=== ALL PASS ===
+app exit=0
+VERIFY Ed25519 self-test (RFC 8032 test vector 1) : PASS
+VERIFY reports found in the guest log : PASS (3 reports)
+VERIFY HMM public key is the documented key : PASS (d75a980182b10ab7...)
+VERIFY measurement == SHA-256 of the dumped measured bytes : PASS (5618f628e80131d1...)
+VERIFY Ed25519 signature verifies for every report : PASS (3 reports, 2 enclave otypes)
+VERIFY report with a flipped challenge bit does not verify : PASS
+VERIFY report rebound to another otype does not verify : PASS
+VERIFY HMM measurement == SHA-256 of the firmware [_ftext, __stop___cap_relocs) : PASS (56376 bytes, 690983a692d1fa73...)
+VERIFY summary: 8 passed, 0 failed
+VERIFY: ALL PASS
+ATTEST TEST: PASS
+
+========================================================================
+=== 2026-12-18 18:49:14 lifecycle_test
+========================================================================
+=== PRISM lifecycle test ===
+Enclave: ./lifecycle_enclave.so
+
+sgx_create_enclave: loaded at 0x41400000 (align=22, sz=0x400000, filesz=0x5188)
+sgx_create_enclave: ioctl CREATE (uaddr=0x41400000, sz=0x316000, relocs_off=0x4af8, relocs_sz=0x438, text_vma=0x1000, pvt_slots=0)
+sgx_create_enclave: loaded at 0x41400000 (align=22, sz=0x400000, filesz=0x5188)
+sgx_create_enclave: ioctl CREATE (uaddr=0x41400000, sz=0x316000, relocs_off=0x4af8, relocs_sz=0x438, text_vma=0x1000, pvt_slots=0)
+[1] child killed mid-ECALL, parent enclave works : PASS
+sgx_create_enclave: loaded at 0x41800000 (align=22, sz=0x400000, filesz=0x5188)
+sgx_create_enclave: ioctl CREATE (uaddr=0x41800000, sz=0x316000, relocs_off=0x4af8, relocs_sz=0x438, text_vma=0x1000, pvt_slots=0)
+sgx_create_enclave: loaded at 0x41800000 (align=22, sz=0x400000, filesz=0x5188)
+sgx_create_enclave: ioctl CREATE (uaddr=0x41800000, sz=0x316000, relocs_off=0x4af8, relocs_sz=0x438, text_vma=0x1000, pvt_slots=0)
+[2] child killed in OCALL, parent enclave works : PASS
+sgx_create_enclave: loaded at 0x41c00000 (align=22, sz=0x400000, filesz=0x5188)
+sgx_create_enclave: ioctl CREATE (uaddr=0x41c00000, sz=0x316000, relocs_off=0x4af8, relocs_sz=0x438, text_vma=0x1000, pvt_slots=0)
+[3] fork with live enclave: parent enclave works after child exits : PASS
+sgx_create_enclave: loaded at 0x42000000 (align=22, sz=0x400000, filesz=0x5188)
+sgx_create_enclave: ioctl CREATE (uaddr=0x42000000, sz=0x316000, relocs_off=0x4af8, relocs_sz=0x438, text_vma=0x1000, pvt_slots=0)
+[4] fd misuse (invalid eid, double destroy, ECALL after destroy, EBUSY) : PASS
+sgx_create_enclave: loaded at 0x42400000 (align=22, sz=0x400000, filesz=0x5188)
+sgx_create_enclave: ioctl CREATE (uaddr=0x42400000, sz=0x316000, relocs_off=0x4af8, relocs_sz=0x438, text_vma=0x1000, pvt_slots=0)
+    (inside OCALL: sgx_destroy_enclave returned 0x0)
+sgx_create_enclave: loaded at 0x42800000 (align=22, sz=0x400000, filesz=0x5188)
+sgx_create_enclave: ioctl CREATE (uaddr=0x42800000, sz=0x316000, relocs_off=0x4af8, relocs_sz=0x438, text_vma=0x1000, pvt_slots=0)
+    (note: ECALL after destroy-in-OCALL triggered SIGPROT, contained)
+[5] destroy from OCALL: returns error/crash contained, fresh enclave works : PASS
+
+Summary: 5 passed, 0 failed
+colours used: 7
+=== ALL PASS ===
+app exit=0
+guest alive : PASS
+LIFECYCLE TEST: PASS
+
+========================================================================
+=== 2026-12-18 18:49:24 churn_test
+========================================================================
+sgx_create_enclave: loaded at 0x41400000 (align=22, sz=0x400000, filesz=0x5278)
+sgx_create_enclave: ioctl CREATE (uaddr=0x41400000, sz=0x316000, relocs_off=0x4bb0, relocs_sz=0x460, text_vma=0x1000, pvt_slots=0)
+sgx_create_enclave: measured bytes written to /root/churn_test/measured.bin (64 header + 23 pages)
+sgx_create_enclave: measurement = 2a17419ad039748976a1500201d955a55dcb9c5ef64f13fb4f442e053a2081ed
+sgx_create_enclave: loaded at 0x41800000 (align=22, sz=0x400000, filesz=0x5278)
+sgx_create_enclave: ioctl CREATE (uaddr=0x41800000, sz=0x316000, relocs_off=0x4bb0, relocs_sz=0x460, text_vma=0x1000, pvt_slots=0)
+sgx_create_enclave: measured bytes written to /root/churn_test/measured.bin (64 header + 23 pages)
+sgx_create_enclave: measurement = 2a17419ad039748976a1500201d955a55dcb9c5ef64f13fb4f442e053a2081ed
+sgx_create_enclave: loaded at 0x41c00000 (align=22, sz=0x400000, filesz=0x5278)
+sgx_create_enclave: ioctl CREATE (uaddr=0x41c00000, sz=0x316000, relocs_off=0x4bb0, relocs_sz=0x460, text_vma=0x1000, pvt_slots=0)
+sgx_create_enclave: measured bytes written to /root/churn_test/measured.bin (64 header + 23 pages)
+sgx_create_enclave: measurement = 2a17419ad039748976a1500201d955a55dcb9c5ef64f13fb4f442e053a2081ed
+sgx_create_enclave: loaded at 0x42000000 (align=22, sz=0x400000, filesz=0x5278)
+sgx_create_enclave: ioctl CREATE (uaddr=0x42000000, sz=0x316000, relocs_off=0x4bb0, relocs_sz=0x460, text_vma=0x1000, pvt_slots=0)
+sgx_create_enclave: measured bytes written to /root/churn_test/measured.bin (64 header + 23 pages)
+sgx_create_enclave: measurement = 2a17419ad039748976a1500201d955a55dcb9c5ef64f13fb4f442e053a2081ed
+sgx_create_enclave: loaded at 0x42400000 (align=22, sz=0x400000, filesz=0x5278)
+sgx_create_enclave: ioctl CREATE (uaddr=0x42400000, sz=0x316000, relocs_off=0x4bb0, relocs_sz=0x460, text_vma=0x1000, pvt_slots=0)
+sgx_create_enclave: measured bytes written to /root/churn_test/measured.bin (64 header + 23 pages)
+sgx_create_enclave: measurement = 2a17419ad039748976a1500201d955a55dcb9c5ef64f13fb4f442e053a2081ed
+sgx_create_enclave: loaded at 0x42800000 (align=22, sz=0x400000, filesz=0x5278)
+sgx_create_enclave: ioctl CREATE (uaddr=0x42800000, sz=0x316000, relocs_off=0x4bb0, relocs_sz=0x460, text_vma=0x1000, pvt_slots=0)
+sgx_create_enclave: measured bytes written to /root/churn_test/measured.bin (64 header + 23 pages)
+sgx_create_enclave: measurement = 2a17419ad039748976a1500201d955a55dcb9c5ef64f13fb4f442e053a2081ed
+sgx_create_enclave: loaded at 0x42c00000 (align=22, sz=0x400000, filesz=0x5278)
+sgx_create_enclave: ioctl CREATE (uaddr=0x42c00000, sz=0x316000, relocs_off=0x4bb0, relocs_sz=0x460, text_vma=0x1000, pvt_slots=0)
+sgx_create_enclave: measured bytes written to /root/churn_test/measured.bin (64 header + 23 pages)
+sgx_create_enclave: measurement = 2a17419ad039748976a1500201d955a55dcb9c5ef64f13fb4f442e053a2081ed
+sgx_create_enclave: loaded at 0x43000000 (align=22, sz=0x400000, filesz=0x5278)
+sgx_create_enclave: ioctl CREATE (uaddr=0x43000000, sz=0x316000, relocs_off=0x4bb0, relocs_sz=0x460, text_vma=0x1000, pvt_slots=0)
+sgx_create_enclave: measured bytes written to /root/churn_test/measured.bin (64 header + 23 pages)
+sgx_create_enclave: measurement = 2a17419ad039748976a1500201d955a55dcb9c5ef64f13fb4f442e053a2081ed
+sgx_create_enclave: loaded at 0x43400000 (align=22, sz=0x400000, filesz=0x5278)
+sgx_create_enclave: ioctl CREATE (uaddr=0x43400000, sz=0x316000, relocs_off=0x4bb0, relocs_sz=0x460, text_vma=0x1000, pvt_slots=0)
+sgx_create_enclave: measured bytes written to /root/churn_test/measured.bin (64 header + 23 pages)
+sgx_create_enclave: measurement = 2a17419ad039748976a1500201d955a55dcb9c5ef64f13fb4f442e053a2081ed
+=== PRISM churn test ===
+
+=== Phase 1: Lifecycle churn ===
+
+Creating 3 enclaves...
+  Created enclave 0 (eid=0xa0000)
+  Created enclave 1 (eid=0xa8000)
+  Created enclave 2 (eid=0xb0000)
+    [1.1] created 3 enclaves, otypes strictly increasing, all callable : PASS
+
+Destroying in LIFO order (2, 1, 0)...
+  Destroyed enclave 2
+  Destroyed enclave 1
+  Destroyed enclave 0
+    [1.2] LIFO destroy: remaining enclaves work after each destroy : PASS
+
+Creating 3 more enclaves...
+  Created enclave 3 (eid=0xb8000)
+  Created enclave 4 (eid=0xc0000)
+  Created enclave 5 (eid=0xc8000)
+    [1.3] created 3 more enclaves, otypes still strictly increasing : PASS
+
+Destroying in FIFO order (3, 4, 5)...
+  Destroyed enclave 3
+  Destroyed enclave 4
+  Destroyed enclave 5
+    [1.4] FIFO destroy: remaining enclaves work after each destroy : PASS
+Phase 1 complete (used 6 colours)
+
+=== Phase 2: Attestation under load ===
+Created enclave (eid=0xd0000)
+ATTEST create_measurement=2a17419ad039748976a1500201d955a55dcb9c5ef64f13fb4f442e053a2081ed
+
+Generating 500 attestation reports...
+ATTEST otype=0xd0000
+ATTEST chal=e06080a63e8b2225118380a8f77d78292edfed2155c5a9320b5c792ae227f63c
+ATTEST measurement=2a17419ad039748976a1500201d955a55dcb9c5ef64f13fb4f442e053a2081ed
+ATTEST hmm_measurement=690983a692d1fa739b26dfa4ac85c2d427e111af29c3291646361fb0233cc77e
+ATTEST sig=41d5a8515a03d1e1617b2321c4fa35eac6ba198548b330293142df6e7640b38c44a8b2b19d6299b784a68b103edb3064912f35393b4c0be982245bb158842e07
+ATTEST pubkey=d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a
+ATTEST otype=0xd0000
+ATTEST chal=b864e8893b669e9c5607da5926388984e26acb1ad5ba82c914a5077df25d553e
+ATTEST measurement=2a17419ad039748976a1500201d955a55dcb9c5ef64f13fb4f442e053a2081ed
+ATTEST hmm_measurement=690983a692d1fa739b26dfa4ac85c2d427e111af29c3291646361fb0233cc77e
+ATTEST sig=98ac2816f993b9181d01f2e78d48487322e1860c7059c04f86f9e444d631c92b659b04af1a499fa33cbe662dec2f8648053a40e5c1800b0623dfcdeba4a59f07
+ATTEST pubkey=d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a
+ATTEST otype=0xd0000
+ATTEST chal=942b603859e694b9d4f0c99f03ff8738959a91fec8846fc9069d762ac15f833e
+ATTEST measurement=2a17419ad039748976a1500201d955a55dcb9c5ef64f13fb4f442e053a2081ed
+ATTEST hmm_measurement=690983a692d1fa739b26dfa4ac85c2d427e111af29c3291646361fb0233cc77e
+ATTEST sig=8422e722075f7eae6abc3b8ef80b23e8f61644a5e763b4f452856eb746f25c96ddad7e0eca47e67cbd669690bb9fc99ac52cce4730407476a200c25f712fa90b
+ATTEST pubkey=d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a
+Generated 500 reports in 23.675 seconds (21.1 reports/s)
+    [2.1] all 500 reports succeeded : PASS
+    [2.2] measurement and hmm_measurement identical across all reports : PASS
+    [2.3] all signatures unique (no two equal) : PASS
+Phase 2 complete (used 1 colour)
+
+=== Phase 3: Stale state ===
+Created enclave 1 (eid=0xd8000)
+Destroyed enclave 1
+Created enclave 2 (eid=0xe0000)
+    [3.1] GEN_ATT with old otype on new fd -> EINVAL : PASS
+    [3.2] cinvoke with stale caps -> denied (signal or TEE_FAULT_MAGIC) : PASS
+    (cinvoke returned 0x544c4146 = TEE_FAULT_MAGIC, a1=0xc)
+    [3.3] new enclave still works after stale tests : PASS
+Phase 3 complete (used 1 colour)
+
+Summary: 10 passed, 0 failed
+=== ALL PASS ===
+app exit=0
+VERIFY Ed25519 self-test (RFC 8032 test vector 1) : PASS
+VERIFY reports found in the guest log : PASS (3 reports)
+VERIFY HMM public key is the documented key : PASS (d75a980182b10ab7...)
+VERIFY measurement == SHA-256 of the dumped measured bytes : PASS (2a17419ad0397489...)
+VERIFY Ed25519 signature verifies for every report : PASS (3 reports, 1 enclave otypes)
+VERIFY report with a flipped challenge bit does not verify : PASS
+VERIFY report rebound to another otype does not verify : PASS
+VERIFY HMM measurement == SHA-256 of the firmware [_ftext, __stop___cap_relocs) : PASS (56376 bytes, 690983a692d1fa73...)
+VERIFY summary: 8 passed, 0 failed
+VERIFY: ALL PASS
+CHURN TEST: PASS
+
+========================================================================
+=== 2026-12-18 18:50:01 host_abuse_test
+========================================================================
+=== PRISM host abuse test ===
+Enclave: ./host_abuse_enclave.so
+
+[1] Garbage ECALL arguments
+sgx_create_enclave: loaded at 0x41400000 (align=22, sz=0x400000, filesz=0x51f8)
+sgx_create_enclave: ioctl CREATE (uaddr=0x41400000, sz=0x316000, relocs_off=0x4b60, relocs_sz=0x438, text_vma=0x1000, pvt_slots=0)
+    [1a] out-of-range ecall index (999)
+    (ret=0x1001 sig=0)
+    out-of-range index refused (SGX_ERROR_INVALID_FUNCTION) : PASS
+    [1b] NULL args pointer
+    (ret=0x544c4146 sig=0)
+    NULL args handled (fault contained) : PASS
+    [1c] args pointer into unmapped memory
+    (ret=0x544c4146 sig=0)
+    unmapped args pointer handled (fault contained) : PASS
+    [1d] args pointer into enclave memory
+    (ret=0x2 sig=0)
+    enclave-memory args block refused : PASS
+    [1e] ocall_buf pointer into enclave memory
+    (ret=0x2 sig=0)
+    enclave-memory ocall_buf refused : PASS
+    [1f] normal ECALL after abuse
+    normal ECALL works : PASS
+
+[2] Two enclaves, cross-stream and re-entrant entry
+sgx_create_enclave: loaded at 0x41800000 (align=22, sz=0x400000, filesz=0x51f8)
+sgx_create_enclave: ioctl CREATE (uaddr=0x41800000, sz=0x316000, relocs_off=0x4b60, relocs_sz=0x438, text_vma=0x1000, pvt_slots=0)
+sgx_create_enclave: loaded at 0x41c00000 (align=22, sz=0x400000, filesz=0x51f8)
+sgx_create_enclave: ioctl CREATE (uaddr=0x41c00000, sz=0x316000, relocs_off=0x4b60, relocs_sz=0x438, text_vma=0x1000, pvt_slots=0)
+    [2a] A parked in an OCALL, host runs B (ECALL and ECALL+OCALL) meanwhile
+    A resumed with the right OCALL result : PASS
+    B ran to completion inside A's OCALL : PASS
+    [2b] re-enter A from inside its own pending OCALL
+    (nested cinvoke: ret=0x0 sig=0; outer ECALL: status=0x0 out=correct sig=0)
+    re-entry attempt contained (no crash) : PASS
+    [2c] both enclaves work after the cross-stream tests
+    A works after test : PASS
+    B works after test : PASS
+
+[3] Destroy mid-OCALL with stale caps
+sgx_create_enclave: loaded at 0x42000000 (align=22, sz=0x400000, filesz=0x51f8)
+sgx_create_enclave: ioctl CREATE (uaddr=0x42000000, sz=0x316000, relocs_off=0x4b60, relocs_sz=0x438, text_vma=0x1000, pvt_slots=0)
+    [3a] destroy enclave C from inside its own OCALL
+    (destroy in OCALL: 0x0; outer ECALL: status=0x0 sig=34)
+    destroy inside OCALL succeeded : PASS
+    resume of the destroyed enclave contained : PASS
+    [3b] try to use stale code_cap/data_cap
+    (cinvoke returned 0x544c4146 = TEE_FAULT_MAGIC)
+    stale caps denied : PASS
+    [3c] create enclave D and verify it works
+sgx_create_enclave: loaded at 0x42400000 (align=22, sz=0x400000, filesz=0x51f8)
+sgx_create_enclave: ioctl CREATE (uaddr=0x42400000, sz=0x316000, relocs_off=0x4b60, relocs_sz=0x438, text_vma=0x1000, pvt_slots=0)
+    D works fine : PASS
+
+[4] Seeded ioctl fuzz
+    seed=0x5eed, iters=2000
+    fuzz complete: 0 faults, 0 unexpected successes
+    errno histogram (top 5): 22=1400, 25=600
+    process survived fuzz : PASS
+    unexpected successes acceptable : PASS
+    [4c] survivor enclave after fuzz
+sgx_create_enclave: loaded at 0x42800000 (align=22, sz=0x400000, filesz=0x51f8)
+sgx_create_enclave: ioctl CREATE (uaddr=0x42800000, sz=0x316000, relocs_off=0x4b60, relocs_sz=0x438, text_vma=0x1000, pvt_slots=0)
+    survivor enclave runs : PASS
+
+Summary: 18 passed, 0 failed
+colours used: 6
+=== ALL PASS ===
+app exit=0
+guest alive : PASS
+HOST ABUSE TEST: PASS
+
+========================================================================
+=== 2026-12-18 18:50:10 pvt_fuzz_test
+========================================================================
+sgx_create_enclave: loaded at 0x41400000 (align=22, sz=0x400000, filesz=0x65d8)
+sgx_create_enclave: ioctl CREATE (uaddr=0x41400000, sz=0x318000, relocs_off=0x5cd8, relocs_sz=0x5f0, text_vma=0x1000, pvt_slots=0)
+=== PRISM PVT fuzz test ===
+Enclave created (eid=0x118000)
+[1] random malloc/free/realloc 4x3000 ops, patterns intact (max live 495877 bytes) : PASS
+[2] no overlapping or untagged allocations in 4 rounds : PASS
+[3] UAF probes: 16/4096/70000 read + 256 write + realloc all fault : PASS
+[4] double free: safe no-op, enclave usable : PASS
+[enclave] [heap] enclave_mmap: static arena exhausted, returning MFAIL
+[enclave] [pvt] malloc_temporal: _raw_malloc returned NULL (heap OOM)
+    (heap_exhaustion: status=0x0 ret=0 iters=2 realloc_ok=1 faults=5 cause=0x1c)
+[5] heap exhaustion: NULL after 2 x 64KB (<=40), realloc OK : PASS
+[enclave] [heap] enclave_mmap: static arena exhausted, returning MFAIL
+[enclave] [pvt] malloc_temporal: _raw_malloc returned NULL (heap OOM)
+    (heap probe: largest malloc now 65536 bytes; malloc returned NULL 0 times during fuzz)
+[6] enclave still usable (ping=42) : PASS
+Summary: 6 passed, 0 failed
+colours used: 1
+=== ALL PASS ===
+app exit=0
+PVT FUZZ TEST: PASS
+
+========================================================================
+=== 2026-12-18 18:50:25 regleak_test
+========================================================================
+=== PRISM register-leak test ===
+sgx_create_enclave: loaded at 0x41400000 (align=22, sz=0x400000, filesz=0x6cd8)
+sgx_create_enclave: ioctl CREATE (uaddr=0x41400000, sz=0x318000, relocs_off=0x64e0, relocs_sz=0x528, text_vma=0x2000, pvt_slots=0)
+    ret=0x0 retval=1 leaks=0
+[PASS] [1] normal texit: only a0 reaches the host : PASS
+    ret=0x0 retval=2 ocalls=1 leaks=0
+[PASS] [2] OCALL exit scrubbed, resume restores callee-saved + tag : PASS
+    ret=0xdead000041400fc0 leaks=0
+[PASS] [3] abort() exit: only a0 (0xDEAD|caller) reaches the host : PASS
+    ret=0x0 interrupts=2 checksum=match leaks=0 (last spin 4194304 iters)
+[PASS] [4] timer exits scrubbed by the HMM, resume restores all GPRs + tag : PASS
+    ret=0x544c4146 a1(mcause)=0x1c leaks=0
+[PASS] [5] fault exit scrubbed by the HMM (a1 = mcause only) : PASS
+[PASS] [6] enclave still usable via sgx_ecall after all exits : PASS
+Summary: 6 passed, 0 failed
+colours used: 1
+=== ALL PASS ===
+app exit=0
+REGLEAK TEST: PASS
+
+========================================================================
+=== 2026-12-18 18:50:29 sgx_apps
+========================================================================
+
+##### crypto_sha256 #####
+EXIT=0
+[pvt] REPORT peak_live=1 live_now=1 untracked=0 total_alloc=1 total_free=0 swept_caps=0 slots=32767 sweeps=0[pvt] REPORT peak_live=1 live_now=1 untracked=0 total_alloc=2 total_free=1 swept_caps=0 slots=32767 sweeps=0    App.cpp: sha256 hash doneAttempting sgx_destroy_enclave()
+
+##### crypto_aescbc #####
+EXIT=0
+[pvt] REPORT peak_live=4 live_now=4 untracked=0 total_alloc=7 total_free=3 swept_caps=0 slots=32767 sweeps=0    App.cpp: aes cbc decryption done
+
+##### kmeans_100k_k2 #####
+EXIT=0
+[pvt] REPORT peak_live=9 live_now=1 untracked=0 total_alloc=9 total_free=8 swept_caps=0 slots=32767 sweeps=0
+
+##### sqlite_select1 #####
+EXIT=0
+> Error: no ocall implementation for time
+Info: SQLite SGX enclave successfully returned.
+select1, 8.750000, 76.609375, 1.562500
+[pvt] REPORT peak_live=230 live_now=0 untracked=0 total_alloc=58297 total_free=58297 swept_caps=184 slots=32767 sweeps=1
+
+logs in /home/ubuntu/cheri/results/
+
+========================================================================
+=== 2026-12-18 18:54:59 pvt_test
+========================================================================
+##### pvt_test, default slots #####
+exit=0
+  write OK (tag survived stamp)
+  write OK (tag survived stamp)
+  write OK (tag survived stamp)
+  write OK (tag survived stamp)
+  write OK (tag survived stamp)
+  write OK (tag survived stamp)
+  write OK (tag survived stamp)
+  write OK (tag survived stamp)
+t6 PRESERVED — resume restores t6 correctly
+CAP PRESERVED across interrupts — resume is clean
+auto write/read OK
+auto free OK (slot revoked)
+plain write OK
+plain free OK
+temporal write/read OK
+free_temporal OK
+reuse rounds=4096
+  failed=0
+REVOCATION+REUSE OK
+stash tag before free=0x1
+stash tag after sweep=0x1
+note: stale cap tag still set (slot not yet recycled)
+=== DONE ===
+##### pvt_test, 64 slots #####
+exit=0
+  write OK (tag survived stamp)
+  write OK (tag survived stamp)
+  write OK (tag survived stamp)
+  write OK (tag survived stamp)
+  write OK (tag survived stamp)
+  write OK (tag survived stamp)
+  write OK (tag survived stamp)
+  write OK (tag survived stamp)
+t6 PRESERVED — resume restores t6 correctly
+CAP PRESERVED across interrupts — resume is clean
+auto write/read OK
+auto free OK (slot revoked)
+plain write OK
+plain free OK
+temporal write/read OK
+free_temporal OK
+reuse rounds=4096
+  failed=0
+REVOCATION+REUSE OK
+stash tag before free=0x1
+stash tag after sweep=0x0
+SWEEP REVOKED STALE CAP OK
+=== DONE ===
+PVT TEST: PASS
+
+========================================================================
+=== 2026-12-18 18:56:13 juliet
+========================================================================
+EXIT=0
+=== In-enclave Juliet detection matrix ===
+bad (vulnerable)             detected   total     
+CWE-416 use-after-free       392        392       
+
+good (benign)                clean      total     
+CWE-416                      392        392       
+
+[OK] all bad cases detected, no false positives
+
+========================================================================
+=== 2026-12-18 18:56:37 extract_sqllogic
+========================================================================
+fetched 7 sqllogictest files into /home/ubuntu/cheri/sqllogictest
+Wrote 1031 statements -> /home/ubuntu/cheri/sqllogicscripts/select1.sql
+Wrote 1031 statements -> /home/ubuntu/cheri/sqllogicscripts/select2.sql
+Wrote 3351 statements -> /home/ubuntu/cheri/sqllogicscripts/select3.sql
+Wrote 10022 statements -> /home/ubuntu/cheri/sqllogicscripts/ib_1_0.sql
+Wrote 10033 statements -> /home/ubuntu/cheri/sqllogicscripts/ib_10_0.sql
+Wrote 10123 statements -> /home/ubuntu/cheri/sqllogicscripts/ib_100_0.sql
+Wrote 3792 statements -> /home/ubuntu/cheri/sqllogicscripts/ib_1000_0.sql
+
+========================================================================
+=== 2026-12-18 18:56:40 sqlite_slt
+========================================================================
+test       status statements peak_live total_alloc sweeps swept_caps exec_s  
+select1    PASS   1031       230       58297       1      184        77.632812
+
+compare with dataset/sqlite_pvt/slt_summary.txt (peak_live/total_alloc/sweeps are deterministic; exec_s depends on the host)
+
+========================================================================
+=== 2026-12-18 18:59:33 All experiments completed
+========================================================================
+
+Experiment exit codes:
+  basic_test           exit=0
+  isolation_test       exit=0
+  stress_test          exit=0
+  abuse_test           exit=0
+  attest_test          exit=0
+  lifecycle_test       exit=0
+  churn_test           exit=0
+  host_abuse_test      exit=0
+  pvt_fuzz_test        exit=0
+  regleak_test         exit=0
+  sgx_apps             exit=0
+  pvt_test             exit=0
+  juliet               exit=0
+  extract_sqllogic     exit=0
+  sqlite_slt           exit=0
+
+Validating results against reference dataset...
+Validating results in /home/ubuntu/cheri/results
+against reference dataset in /home/ubuntu/cheri/dataset
+
+E0  basic test       MATCH    7 PASS lines, === ALL PASS ===
+E4  isolation test   MATCH    === ALL PASS ===
+E4  stress test      MATCH    2768 ecalls, 11072 ocalls, 7860 interrupt resumes, 0 failures
+E4  abuse test       MATCH    14 abuse cases rejected cleanly, === ALL PASS ===
+E5  attestation      MATCH    7 guest checks + 8 host verifications, signature verifies
+E4  lifecycle test   MATCH    5 lifecycle checks, === ALL PASS ===
+E4  churn test       MATCH    10 guest checks + 8 host verifications, signatures verified
+E4  host abuse       MATCH    18 hostile-host checks, === ALL PASS ===
+E3  pvt fuzz         MATCH    6 allocator fuzz checks, === ALL PASS ===
+E4  register leak    MATCH    6 exit paths, 0 register leaks, === ALL PASS ===
+E1  SGX apps         MATCH    4 apps, [pvt] REPORT counters match
+E3  pvt test         MATCH    REVOCATION+REUSE OK (both), SWEEP REVOKED STALE CAP OK (64)
+E3  Juliet           MATCH    CWE-416 detected=392/392, benign=392/392
+E2  SQLite SLT       MATCH    1 tests (select1), deterministic counters match
+
+All experiments MATCH the reference dataset.

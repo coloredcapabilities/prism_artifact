@@ -1,0 +1,8 @@
+test       status   statements wall_s    peak_live   total_alloc sweeps swept_caps exec_s  
+select1    PASS     1031       81        230         58297       1      184       73.734375
+select2    PASS     1031       72        130         9384        0      0         64.585938
+select3    PASS     3351       190       199         101373      3      489       182.125000
+ib_1_0     PASS     10022      143       1308        740835      22     30147     135.234375
+ib_10_0    PASS     10033      213       1482        829355      25     38805     205.125000
+ib_100_0   PASS     10123      679       1673        847136      26     35118     671.148438
+ib_1000_0  PASS     3792       1287      1539        203329      6      9605      1278.992188

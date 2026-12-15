@@ -1,0 +1,32 @@
+36
+test                       result tohost / note
+tee_after_branch           PASS   tohost=1
+tee_b2b                    PASS   tohost=1
+tee_branch                 PASS   tohost=1
+tee_cinvoke_texit          PASS   tohost=1
+tee_cjalr_link             PASS   tohost=1
+tee_color_switch           PASS   tohost=1
+tee_compute                PASS   tohost=1
+tee_csr_readback           PASS   tohost=1
+tee_epoch_exhaust          PASS   tohost=1
+tee_ham_active_cost_cc     PASS   host loop through PICASSO-coloured cap = 25096 cycles, through plain cap = 25096 cycles (no HAM involved)
+tee_ham_active_cost        PASS   loop in enclave (hue active) = 33265 cycles, same loop as host (no hue) = 25096 cycles
+tee_ham_active_cost_eo     PASS   loop in enclave (hue active) = 25102 cycles, same loop as host (no hue) = 25096 cycles
+tee_ham_active_cost_ld     PASS   loop in enclave (hue active) = 25039 cycles, same loop as host (no hue) = 25030 cycles
+tee_ham_active_cost_sp     PASS   loop in enclave (hue active) = 25106 cycles, same loop as host (no hue) = 25096 cycles
+tee_ham_active_cost_st     PASS   loop in enclave (hue active) = 25039 cycles, same loop as host (no hue) = 25030 cycles
+tee_heavy_mem              PASS   tohost=1
+tee_ld_after               PASS   tohost=1
+tee_max_cam                PASS   tohost=1
+tee_mixed_access           PASS   tohost=1
+tee_mmode_bypass           PASS   tohost=1
+tee_multi_enclave          PASS   tohost=1
+tee_ocall_loop             PASS   tohost=1
+tee_pressure               PASS   tohost=1
+tee_rapid                  PASS   tohost=1
+tee_redirect_stress        PASS   tohost=1
+tee_smode_conf             PASS   tohost=1
+tee_store_burst            PASS   tohost=1
+tee_transition_cycles      PASS   cinvoke+texit round trip = 55 cycles/iter, plain cjalr+cret call = 12 cycles/iter
+tee_umode_conf             PASS   tohost=1
+SUMMARY: 29 passed, 0 failed, core=exe_HW_sim_prism

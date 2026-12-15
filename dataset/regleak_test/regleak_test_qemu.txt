@@ -1,0 +1,16 @@
+=== PRISM register-leak test ===
+    ret=0x0 retval=1 leaks=0
+[PASS] [1] normal texit: only a0 reaches the host : PASS
+    ret=0x0 retval=2 ocalls=1 leaks=0
+[PASS] [2] OCALL exit scrubbed, resume restores callee-saved + tag : PASS
+    ret=0xdead000041400fc0 leaks=0
+[PASS] [3] abort() exit: only a0 (0xDEAD|caller) reaches the host : PASS
+    ret=0x0 interrupts=2 checksum=match leaks=0 (last spin 4194304 iters)
+[PASS] [4] timer exits scrubbed by the HMM, resume restores all GPRs + tag : PASS
+    ret=0x544c4146 a1(mcause)=0x1c leaks=0
+[PASS] [5] fault exit scrubbed by the HMM (a1 = mcause only) : PASS
+[PASS] [6] enclave still usable via sgx_ecall after all exits : PASS
+Summary: 6 passed, 0 failed
+colours used: 1
+=== ALL PASS ===
+app exit=0

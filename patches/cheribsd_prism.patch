@@ -1,0 +1,1023 @@
+diff --git a/lib/libc/stdlib/Makefile.inc b/lib/libc/stdlib/Makefile.inc
+index 2c48c664091..5ca3414acba 100644
+--- a/lib/libc/stdlib/Makefile.inc
++++ b/lib/libc/stdlib/Makefile.inc
+@@ -94,3 +94,7 @@ MLINKS+=strtoul.3 strtoull.3 \
+ MLINKS+=tsearch.3 tdelete.3 \
+ 	tsearch.3 tfind.3 \
+ 	tsearch.3 twalk.3
++
++# PRISM: bound the shared otype pool to the application range (TEE id width
++# from CSR 0xCC1); see cheri_app_otype_max() in u_subr_unit.c.
++CFLAGS.u_subr_unit.c+=	-DMRS_READ_TEE_ID_WIDTH
+diff --git a/lib/libc/stdlib/malloc/mrs/Makefile.inc b/lib/libc/stdlib/malloc/mrs/Makefile.inc
+index 2482fa099ae..033f6f8605f 100644
+--- a/lib/libc/stdlib/malloc/mrs/Makefile.inc
++++ b/lib/libc/stdlib/malloc/mrs/Makefile.inc
+@@ -16,3 +16,7 @@ MLINKS+= \
+ CFLAGS.mrs.c+=-Wno-error=gnu-folding-constant
+ 
+ CFLAGS.mrs.c+=	-DMRS_REAL_PREFIX=${MRS_REAL_PREFIX}
++
++# PRISM: the otype pool MRS draws from is bounded to the application range in
++# lib/libc/stdlib/u_subr_unit.c (MRS_READ_TEE_ID_WIDTH, CSR 0xCC1); nothing
++# TEE-specific is compiled into mrs.c itself.
+diff --git a/lib/libc/stdlib/malloc/mrs/mrs.c b/lib/libc/stdlib/malloc/mrs/mrs.c
+index 9d72e2ba549..3fb2622ec53 100644
+--- a/lib/libc/stdlib/malloc/mrs/mrs.c
++++ b/lib/libc/stdlib/malloc/mrs/mrs.c
+@@ -65,26 +65,16 @@
+ #include <stdlib.h>
+ #include <stdio.h>
+ #include <string.h>
+-#include <strings.h>
+ #include <unistd.h>
+ 
+ #include <sys/elf.h>
+-#include <sys/bitstring.h>
+ 
+ #include "libc_private.h"
+ #include "mrs_utrace.h"
+ #include "../../u_subr_unit.h"
+-#include "../../_unrhdr.h"
+-#include "../../bitmap_otype_allocator.h"
++#include <sys/_unrhdr.h>
+ 
+ 
+-/* Uncomment to use flat bitmap allocator instead of unr allocator */
+-#define BITMAP_ALLOCATOR_ACTIVATE
+-
+-#ifdef BITMAP_ALLOCATOR_ACTIVATE
+-/* Struct instance and static bitmap defined here; functions in bitmap_otype_allocator.c */
+-#endif /* BITMAP_ALLOCATOR_ACTIVATE */
+-
+ /*
+  * Knobs:
+  *
+@@ -337,19 +327,12 @@ static bool abort_on_validation_failure = true;
+ static bool mrs_initialized = false;
+ static int cheri_otypes_threshold = CHERI_OTYPE_USER_MAX - 2000;
+ 
+-#ifdef BITMAP_ALLOCATOR_ACTIVATE
+-static uint64_t static_bitmap[(CHERI_OTYPE_USER_MAX - CHERI_OTYPE_USER_MIN + 64) / 64];
+-static struct bitmap_otype_allocator bitmap_otypes = {
+-	.bitmap = (bitstr_t *)static_bitmap,
+-	.low = CHERI_OTYPE_USER_MIN,
+-	.high = CHERI_OTYPE_USER_MAX,
+-	.busy = 0,
+-	.num_bits = CHERI_OTYPE_USER_MAX - CHERI_OTYPE_USER_MIN + 1,
+-	.hint = 0,
+-	.lock = ATOMIC_FLAG_INIT,
+-};
+-static struct bitmap_otype_allocator *bitmap_otypes_ptr = &bitmap_otypes;
+-#endif
++/*
++ * The otype pool is bounded to the application range by
++ * get_global_cheri_otypes() (lib/libc/stdlib/u_subr_unit.c, TEE id width from
++ * CSR 0xCC1); cheri_otypes_threshold is derived from that pool in mrs_init so
++ * that a flush (revocation) happens before it runs dry.
++ */
+ 
+ static int revoke_count = 0;
+ static int malloc_count = 0;
+@@ -763,12 +746,8 @@ app_quarantine_revoke_async(void)
+ 				}
+ 			}
+ 
+-#ifdef BITMAP_ALLOCATOR_ACTIVATE
+-			bitmap_otype_free_many(bitmap_otypes_ptr, (uint64_t *)persistent_sealing_bitmap_copy);
+-#else
+ 			int uh_is_heap_alloc = cheri_otypes_ptr!=&cheri_otypes;
+ 			free_many_unr(&cheri_otypes_ptr, (u_int64_t *)persistent_sealing_bitmap_copy, uh_is_heap_alloc);
+-#endif
+ 
+ 			/*
+ 			 * Don't munmap - the mapping is persistent and will be
+@@ -1026,11 +1005,7 @@ malloc_is_revoking(void)
+  */
+ 
+ static inline bool otypes_should_flush(){
+-#ifdef BITMAP_ALLOCATOR_ACTIVATE
+-	return bitmap_otypes_ptr->busy >= (u_int)cheri_otypes_threshold;
+-#else
+ 	return cheri_otypes_ptr->busy >= cheri_otypes_threshold;
+-#endif
+ }
+ 
+ static inline void
+@@ -1042,13 +1017,8 @@ check_and_perform_flush()
+ 	 */
+ 	if (!otypes_should_flush())
+ 		return;
+-#ifdef BITMAP_ALLOCATOR_ACTIVATE
+-	mrs_debug_printf("check_and_perform_flush: otypes busy %d >= threshold %d\n",
+-	    bitmap_otypes_ptr->busy, cheri_otypes_threshold);
+-#else
+ 	mrs_debug_printf("check_and_perform_flush: otypes busy %d >= threshold %d\n",
+ 	    cheri_otypes_ptr->busy, cheri_otypes_threshold);
+-#endif
+ 	/* Attempt to acquire the lock without blocking. */
+ 	if (!mrs_trylock(&mrs_revoke_lock)) {
+ 		return;
+@@ -1235,14 +1205,13 @@ mrs_init_impl_locked(void)
+ 			exit(7);
+ 		}
+ 		global_sealing_bitmap_size = __builtin_cheri_length_get(global_sealing_bitmap);
+-#ifdef BITMAP_ALLOCATOR_ACTIVATE
+-		global_cheri_otypes_initialized = true;
+-#else
+ 		/* Use shared global cheri_otypes from u_subr_unit */
+ 	
+ 		cheri_otypes_ptr = get_global_cheri_otypes();
+-#endif
+ 	}
++	if (cheri_otypes_ptr != NULL)
++		cheri_otypes_threshold =
++		    (cheri_otypes_ptr->high - cheri_otypes_ptr->low + 1) - 2000;
+ 
+ 
+ 
+@@ -1292,10 +1261,6 @@ static void mrs_destructor(void)
+ 	if(getenv("CC_DEBUG")!=NULL){
+ 		mrs_printf("revoke counter: %d\n", revoke_count);
+ 		mrs_printf("alloc counter: %d\n", malloc_count);
+-#ifdef BITMAP_ALLOCATOR_ACTIVATE
+-		mrs_printf("Bitmap mem usage: %zu\n", bitmap_otype_mem_usage(bitmap_otypes_ptr));
+-#else
+-#endif
+ 	}
+ }
+ 
+@@ -1318,19 +1283,11 @@ fini(void)
+ 
+ /* Colored capabilities*/
+ static inline void* cc_set_objectid(void* p){
+-#ifdef BITMAP_ALLOCATOR_ACTIVATE
+-	int otype = bitmap_otype_alloc(bitmap_otypes_ptr);
+-	while(otype<0){
+-		check_and_perform_flush();
+-		otype = bitmap_otype_alloc(bitmap_otypes_ptr);
+-	}
+-#else
+ 	int otype = alloc_unr(cheri_otypes_ptr);
+ 	while(otype<0){
+ 		check_and_perform_flush();
+ 		otype = alloc_unr(cheri_otypes_ptr);
+ 	}
+-#endif
+ 	malloc_count++;
+ 	assert(otype >= 0);
+     p = __builtin_cheri_cc_set_type(p, otype);
+@@ -1402,18 +1359,10 @@ int malloc2(size_t size)
+ {
+ 	int otype;
+ 	if(size == 0){
+-#ifdef BITMAP_ALLOCATOR_ACTIVATE
+-		return bitmap_otypes_ptr->busy;
+-#else
+ 		return cheri_otypes_ptr->busy;
+-#endif
+ 		otype = alloc_unr(cheri_otypes_ptr);
+ 	}else{
+-#ifdef BITMAP_ALLOCATOR_ACTIVATE
+-		otype = bitmap_otype_alloc_specific(bitmap_otypes_ptr, size);
+-#else
+ 		otype = alloc_unr_specific(cheri_otypes_ptr, size);
+-#endif
+ 	}
+ 	assert(otype);
+ 	return (otype);
+diff --git a/lib/libc/stdlib/u_subr_unit.c b/lib/libc/stdlib/u_subr_unit.c
+index 81acead157b..73f58da1c19 100644
+--- a/lib/libc/stdlib/u_subr_unit.c
++++ b/lib/libc/stdlib/u_subr_unit.c
+@@ -101,13 +101,53 @@ bool global_cheri_otypes_initialized = false;
+ struct cheri_revoke_info *cri;
+ struct unrhdr cheri_otypes;
+ struct unrhdr* cheri_otypes_ptr = NULL;
++
++/*
++ * Highest otype userspace may allocate. PRISM splits the 21-bit otype space by
++ * the TEE id width published in the U-mode read-only CSR 0xCC1: an otype with
++ * a non-zero tee_id field is an enclave colour minted by the HMM, and a U-mode
++ * ccsettype into that range has its tag cleared by hardware. Every process
++ * draws its otypes from the pool below (MRS malloc, tls_malloc), so the pool is
++ * bounded here, once, to the application (tee_id == 0) range
++ * [CHERI_OTYPE_USER_MIN, 2^(21 - id_width) - 1]; MRS revokes and recycles
++ * otypes before the pool runs dry. Without the bound a process that allocates
++ * more than 32,767 objects between revocations (sshd's listener after ~48
++ * accepted connections) walked into the enclave range and faulted.
++ *
++ * MRS_READ_TEE_ID_WIDTH is a compile-time gate (lib/libc/stdlib/Makefile.inc):
++ * on a core without CSR 0xCC1 the csrr traps in every process, init included,
++ * so it must be dropped when building for such a platform.
++ */
++#ifdef MRS_READ_TEE_ID_WIDTH
++#ifndef CSR_TEE_ID_WIDTH_U
++#define CSR_TEE_ID_WIDTH_U 0xCC1	/* U-mode RO alias of M-mode 0x39A */
++#endif
++static int
++cheri_app_otype_max(void)
++{
++	unsigned long id_width;
++
++	__asm__ volatile ("csrr %0, %1" : "=r"(id_width) : "n"(CSR_TEE_ID_WIDTH_U));
++	if (id_width == 0 || id_width >= CHERI_OTYPE_BITS)
++		return (CHERI_OTYPE_USER_MAX);		/* no TEE split */
++	int max = (1 << (CHERI_OTYPE_BITS - (unsigned int)id_width)) - 1;
++	return (max < CHERI_OTYPE_USER_MAX ? max : CHERI_OTYPE_USER_MAX);
++}
++#else
++static int
++cheri_app_otype_max(void)
++{
++	return (CHERI_OTYPE_USER_MAX);
++}
++#endif
++
+ inline struct unrhdr*
+ get_global_cheri_otypes(void)
+ {
+ 	if (!global_cheri_otypes_initialized) {
+ 		cheri_otypes_ptr = &cheri_otypes;
+ 		init_unrhdr(cheri_otypes_ptr, CHERI_OTYPE_USER_MIN,
+-		    CHERI_OTYPE_USER_MAX, NULL);
++		    cheri_app_otype_max(), NULL);
+ 		global_cheri_otypes_initialized = true;
+ 	}
+ 	return cheri_otypes_ptr;
+diff --git a/sys/conf/files.riscv b/sys/conf/files.riscv
+index 9c0697c5d3f..8991341f079 100644
+--- a/sys/conf/files.riscv
++++ b/sys/conf/files.riscv
+@@ -75,6 +75,7 @@ riscv/riscv/stack_machdep.c	optional	ddb | stack
+ riscv/riscv/support.S		standard
+ riscv/riscv/swtch.S		standard
+ riscv/riscv/sys_machdep.c	standard
++riscv/riscv/tee.c		optional	tee
+ riscv/riscv/trap.c		standard
+ riscv/riscv/timer.c		standard
+ riscv/riscv/uio_machdep.c	standard
+diff --git a/sys/modules/tee/Makefile b/sys/modules/tee/Makefile
+new file mode 100644
+index 00000000000..6c849d5b685
+--- /dev/null
++++ b/sys/modules/tee/Makefile
+@@ -0,0 +1,17 @@
++# Makefile for the colored-cap TEE kernel module (/dev/tee).
++#
++# Build:
++#   make -C sys/modules/tee KERNBUILDDIR=<objdir>
++#
++# Or include "tee" in the kernel config:
++#   device tee
++#
++
++.PATH:	${SRCTOP}/sys/riscv/riscv
++
++KMOD=	tee
++SRCS=	tee.c \
++	machine/tee_ioctl.h \
++	opt_global.h
++
++.include <bsd.kmod.mk>
+diff --git a/sys/riscv/conf/CHERI-PURECAP-GFE-NODEBUG b/sys/riscv/conf/CHERI-PURECAP-GFE-NODEBUG
+index a2f0e45c596..1918d25579f 100644
+--- a/sys/riscv/conf/CHERI-PURECAP-GFE-NODEBUG
++++ b/sys/riscv/conf/CHERI-PURECAP-GFE-NODEBUG
+@@ -4,3 +4,6 @@ include "CHERI-PURECAP-GFE"
+ include "std.nodebug"
+ 
+ ident CHERI-PURECAP-GFE-NODEBUG
++
++# Colored-cap TEE driver (/dev/tee)
++device		tee
+diff --git a/sys/riscv/conf/CHERI-PURECAP-QEMU b/sys/riscv/conf/CHERI-PURECAP-QEMU
+index 422bdf3b819..5f0ff56dd72 100644
+--- a/sys/riscv/conf/CHERI-PURECAP-QEMU
++++ b/sys/riscv/conf/CHERI-PURECAP-QEMU
+@@ -4,3 +4,6 @@ include "QEMU"
+ include "std.CHERI-PURECAP"
+ 
+ ident CHERI-PURECAP-QEMU
++
++# Colored-cap TEE driver (/dev/tee)
++device		tee
+diff --git a/sys/riscv/conf/QEMU b/sys/riscv/conf/QEMU
+index 48f868e1713..5b94499aed6 100644
+--- a/sys/riscv/conf/QEMU
++++ b/sys/riscv/conf/QEMU
+@@ -9,6 +9,9 @@ options 	CPU_QEMU_RISCV
+ options 	HZ=100
+ options 	ROOTDEVNAME=\"ufs:/dev/ufs/root\nufs:/dev/vtbd0\"
+ 
++# Colored-cap TEE driver (/dev/tee)
++device		tee
++
+ # Access host files on QEMU
+ options 	SMBFS
+ options 	NETSMB			# Seems to be needed by SMBFS
+diff --git a/sys/riscv/include/cherireg.h b/sys/riscv/include/cherireg.h
+index 2c949ef3421..6696a1bb7b5 100644
+--- a/sys/riscv/include/cherireg.h
++++ b/sys/riscv/include/cherireg.h
+@@ -172,7 +172,15 @@
+  */
+ #define	CHERI_OTYPE_BITS	(21)
+ #define CHERI_OTYPES_LEGACY		(4)
+-#define	CHERI_OTYPE_USER_MIN	(1)
++/*
++ * TEE otype encoding: (tee_id << 15) | pvt_idx, tee_id ∈ [1,63].
++ * Plain TEE: pvt_idx=0 → range [0x8000, 0x1F8000] step 0x8000.
++ * User/MRS otypes: [1, 0x7FFF] — bits[20:15]=0, never matches TEE.
++ */
++#define	CHERI_OTYPE_TEE_ID_SHIFT (15)
++#define	CHERI_OTYPE_TEE_MIN	(1 << CHERI_OTYPE_TEE_ID_SHIFT)	/* 0x8000 */
++#define	CHERI_OTYPE_TEE_MAX	(63 << CHERI_OTYPE_TEE_ID_SHIFT)
++#define	CHERI_OTYPE_USER_MIN	(1)	/* MRS/user starts at 1 (below TEE) */
+ #define	CHERI_OTYPE_USER_MAX	((1 << CHERI_OTYPE_BITS) - CHERI_OTYPES_LEGACY) //-1 to -3 are reserved
+ #define	CHERI_OTYPE_KERN_MIN	CHERI_OTYPE_USER_MAX
+ #define	CHERI_OTYPE_KERN_MAX	CHERI_OTYPE_USER_MAX
+diff --git a/sys/riscv/include/sbi.h b/sys/riscv/include/sbi.h
+index 19e8178bd37..9bfeac7b591 100644
+--- a/sys/riscv/include/sbi.h
++++ b/sys/riscv/include/sbi.h
+@@ -123,6 +123,50 @@
+ #define	SBI_REMOTE_SFENCE_VMA_ASID	7
+ #define	SBI_SHUTDOWN			8
+ 
++/*
++ * TEE SBI extensions (BBL legacy convention: a7=call, a6=0).
++ * Zero-copy create: the kernel contigmalloc's the enclave's pages, copies the
++ * image into them, maps them into the caller at the same VA, lists their PAs
++ * in cap_buf[168+] and calls the HMM. The HMM validates the pages, SHA-256
++ * measures the image in place, programs the HAM entry for the enclave's hue,
++ * seals the CHERI code/data caps, processes __cap_relocs, and writes the
++ * results back into cap_buf. There is no reserved pool: enclaves may be
++ * allocated anywhere in RAM and are isolated purely by the HAM (hue) check on
++ * physical addresses.
++ */
++#define	SBI_ENCLAVE_CREATE	9
++/* a0=user_entry_va  a1=enclave_size  a2=pvt_slots(0=default)
++ * a3=cap_dst_pa  →  a0=otype (0=fail), a1=entry_va
++ *
++ * cap_buf layout (at cap_dst_pa, size = 168 + npages*8 + 32):
++ *   BBL writes (output):
++ *     [0  ..15 ] sealed code capability
++ *     [16 ..31 ] sealed data capability
++ *     [32 ..63 ] SHA-256 measurement (32 B)
++ *     [64 ..127] Ed25519 attestation signature (64 B)
++ *     [128..159] BBL Ed25519 public key (32 B)
++ *     [160..167] enclave region base PA (8 B)
++ *   kernel writes before ecall (input to BBL):
++ *     [168 + i*8]            PA of enclave page i (npages entries)
++ *     [168 + npages*8 + 0 ]  cap_relocs_off  (8 B)
++ *     [168 + npages*8 + 8 ]  cap_relocs_size (8 B)
++ *     [168 + npages*8 + 16]  elf_text_vma    (8 B)
++ *     [168 + npages*8 + 24]  static_size     (8 B)
++ */
++
++#define	SBI_ENCLAVE_DESTROY	10
++/* a0=otype → clear the enclave's CAM entry, zero (scrub) its pages, and
++ * retire its color permanently. Colors are never reused (see tee_color.c),
++ * so a sealed cap leaked from a destroyed enclave can never re-validate
++ * against a future enclave; enclaves-per-boot is bounded by the color space. */
++
++/* NOTE: SBI call 11 (formerly SBI_TEE_POOL_INFO) is retired — there is no
++ * reserved pool. The number is left unused for ABI stability. */
++
++/* Generate a remote-attestation report for a live enclave (see
++ * TEE_IOCTL_GEN_ATT / tee_att_report). */
++#define SBI_ENCLAVE_GEN_ATT     12
++
+ #define	SBI_CALL0(e, f)				SBI_CALL5(e, f, 0, 0, 0, 0, 0)
+ #define	SBI_CALL1(e, f, p1)			SBI_CALL5(e, f, p1, 0, 0, 0, 0)
+ #define	SBI_CALL2(e, f, p1, p2)			SBI_CALL5(e, f, p1, p2, 0, 0, 0)
+@@ -242,4 +286,50 @@ sbi_console_getchar(void)
+ void sbi_print_version(void);
+ void sbi_init(void);
+ 
++/* TEE extension functions (BBL legacy convention: a7=call number, a6=0). */
++
++/*
++ * One-shot enclave creation (measure, seal, program the HAM).
++ *
++ * user_entry_va: enclave entry VA in user address space
++ * enclave_size : size in bytes (power-of-2, naturally aligned)
++ * pvt_slots    : number of PVT validity slots to reserve (0 => default)
++ * cap_dst_pa   : wired PA of cap_buf (168 + npages*8 + 32 bytes).
++ *                Kernel fills page PAs and the trailing cap_relocs/text/size
++ *                fields at [168+] before the call. BBL fills [0..167] with
++ *                caps, measurement, (zero) sig, pubkey, and base PA on return
++ *                (see SBI_ENCLAVE_CREATE layout above).
++ *
++ * Returns: error = otype (0 on failure), value = entry_va.
++ */
++static __inline struct sbi_ret
++sbi_tee_create(uint64_t user_entry_va,
++    uint64_t enclave_size, uint64_t pvt_slots, uint64_t cap_dst_pa)
++{
++	return (SBI_CALL4(SBI_ENCLAVE_CREATE, 0,
++	    user_entry_va, enclave_size, pvt_slots, cap_dst_pa));
++}
++
++/*
++ * Destroy an enclave: clears its CAM entry, scrubs its pages, and retires its
++ * color permanently (colors are never reused). Called from tee_close.
++ */
++static __inline void
++sbi_tee_destroy(uint64_t otype)
++{
++	(void)SBI_CALL1(SBI_ENCLAVE_DESTROY, 0, otype);
++}
++
++/*
++ * Generate a remote-attestation report. cap_buf_pa points at a wired
++ * tee_att_report whose IN fields (otype, challenge) are filled by the kernel;
++ * BBL writes the measurements and Ed25519 signature back in place.
++ * Returns error = 0 on success, non-zero if the buffer or otype was rejected.
++ */
++static __inline struct sbi_ret
++sbi_tee_gen_att(uint64_t cap_buf_pa)
++{
++	return (SBI_CALL1(SBI_ENCLAVE_GEN_ATT, 0, cap_buf_pa));
++}
++
+ #endif /* !_MACHINE_SBI_H_ */
+diff --git a/sys/riscv/include/tee_ioctl.h b/sys/riscv/include/tee_ioctl.h
+new file mode 100644
+index 00000000000..53d83721c7b
+--- /dev/null
++++ b/sys/riscv/include/tee_ioctl.h
+@@ -0,0 +1,106 @@
++/*-
++ * PRISM /dev/tee ioctl interface.
++ *
++ * Workflow:
++ *   1. The untrusted runtime (sgx_urts.c) parses the enclave ELF, mmaps a
++ *      naturally aligned power-of-two region at a user VA and loads the image
++ *      from .text onwards into it.
++ *   2. open(/dev/tee), ioctl TEE_IOCTL_CREATE with the region, the ELF .text
++ *      VMA, the static image size and the __cap_relocs location.
++ *   3. The kernel contigmallocs equally aligned physical pages, copies the
++ *      image in, remaps the user VA onto them, and passes their PAs plus the
++ *      loader metadata to the HMM (SBI_ENCLAVE_CREATE).
++ *   4. The HMM (firmware) validates the page list and the __cap_relocs table,
++ *      SHA-256 measures the code pages in place (format below), scrubs the
++ *      remaining pages, programs the HAM/CAM entry for the enclave's colour
++ *      (and the mapping-rigidity check), processes __cap_relocs and seals the
++ *      code/data capabilities with the enclave otype. Nothing is copied into
++ *      a reserved pool: isolation is the colour check on physical addresses.
++ *   5. The kernel returns otype, entry_va, the sealed caps, the measurement
++ *      and the HMM's attestation public key.
++ *   6. TEE_IOCTL_GEN_ATT (only for the enclave created on this fd) returns a
++ *      report signed by the HMM: Ed25519 over SHA-256(otype || challenge ||
++ *      enclave measurement || HMM measurement), see tee_att_report.
++ *   7. The user or a remote verifier checks that the public key is a trusted
++ *      HMM key, verifies the signature, and compares tar_measurement with the
++ *      expected measurement of the enclave binary.
++ *   8. cinvoke code_cap, data_cap enters the enclave; texit returns.
++ *   9. close(/dev/tee): the HMM scrubs the pages and retires the colour
++ *      permanently (colours are never reused), the kernel frees the pages.
++ */
++
++#ifndef _MACHINE_TEE_IOCTL_H_
++#define	_MACHINE_TEE_IOCTL_H_
++
++#include <sys/ioccom.h>
++#include <sys/types.h>
++
++#define	TEE_MEASUREMENT_SZ	32	/* SHA-256 */
++#define	TEE_ATTEST_SIG_SZ	64	/* Ed25519 */
++#define	TEE_ATTEST_KEY_SZ	32	/* Ed25519 public key */
++
++/*
++ * TEE_IOCTL_CREATE
++ *
++ * IN fields (set by the untrusted runtime):
++ *   tic_uaddr          : user VA of the loaded image (= runtime VA of .text),
++ *                        naturally aligned to the power-of-two region size
++ *   tic_size           : image size in bytes (page multiple; rounded up to a
++ *                        power of two by the kernel)
++ *   tic_cap_relocs_off : byte offset of __cap_relocs from tic_uaddr (0 if none)
++ *   tic_cap_relocs_size: size of __cap_relocs in bytes (multiple of 40)
++ *   tic_elf_text_vma   : link-time VA of .text (relocs are link-time VAs)
++ *   tic_static_size    : bytes of SHF_ALLOC sections from .text, excluding
++ *                        .heap/.stack (defines the measured code pages)
++ *   tic_pvt_slots      : temporal-safety slots (0 = firmware maximum)
++ *
++ * OUT fields (filled by the kernel after the SBI call):
++ *   tic_otype          : the enclave otype / colour (used for cinvoke)
++ *   tic_entry_va       : confirmed entry VA (= tic_uaddr)
++ *   tic_code_cap       : sealed code capability
++ *   tic_data_cap       : sealed data capability (no EXECUTE)
++ *   tic_measurement    : SHA-256 over
++ *                          64-byte header: "PRISM-M1" | enclave_size |
++ *                            code_pages | relocs_off | relocs_size |
++ *                            elf_text_vma | static_size | 0   (LE uint64s)
++ *                          then per measured page i < code_pages:
++ *                            64-byte block: rva = i*4096 (LE uint64) | zeros,
++ *                            followed by the 4096 page bytes as loaded
++ *                            (before __cap_relocs processing)
++ *                        with code_pages = min(npages, 1 + ceil(static_size /
++ *                        4096)). The runtime can dump exactly these bytes
++ *                        (SGX_URTS_DUMP_MEASURED=path) for sha256sum.
++ *   tic_attest_sig     : zero; signatures are produced by TEE_IOCTL_GEN_ATT
++ *   tic_attest_pubkey  : the HMM's Ed25519 attestation public key (32 bytes)
++ */
++struct tee_ioctl_create {
++	uintptr_t	tic_uaddr;				/* IN  */
++	uint64_t	tic_size;				/* IN  */
++	uint64_t	tic_otype;				/* OUT */
++	uint64_t	tic_entry_va;				/* OUT */
++	uintptr_t	tic_code_cap;				/* OUT */
++	uintptr_t	tic_data_cap;				/* OUT */
++	uint8_t		tic_measurement[TEE_MEASUREMENT_SZ];	/* OUT */
++	uint8_t		tic_attest_sig[TEE_ATTEST_SIG_SZ];	/* OUT */
++	uint8_t		tic_attest_pubkey[TEE_ATTEST_KEY_SZ];	/* OUT */
++	uint64_t	tic_cap_relocs_off;			/* IN  */
++	uint64_t	tic_cap_relocs_size;			/* IN  */
++	uint64_t	tic_elf_text_vma;			/* IN  */
++	uint64_t	tic_static_size;			/* IN  (static data size) */
++	uint64_t	tic_pvt_slots;				/* IN  (0 => default) */
++};
++
++struct tee_att_report {
++	uint64_t	tar_otype;								    /* IN --> requested otype*/
++	uint8_t		tar_attest_chal[TEE_MEASUREMENT_SZ];	    /* IN --> requested challenge (freshness) */
++	uint8_t		tar_measurement[TEE_MEASUREMENT_SZ];	    /* OUT --> retrieved measurement from create stage*/
++	uint8_t	    tar_bbl_measurement[TEE_MEASUREMENT_SZ];	/* OUT --> retrieved measurement from sys init stage*/
++	uint8_t		tar_attest_sig[TEE_ATTEST_SIG_SZ];	        /* OUT --> computed as a part of this call:
++															tar_attest_sig = Sign(otype || chal || h_app || h_bbl) */
++};
++
++#define	TEE_IOC_MAGIC	'T'
++#define	TEE_IOCTL_CREATE  _IOWR(TEE_IOC_MAGIC, 0, struct tee_ioctl_create)
++#define	TEE_IOCTL_GEN_ATT    _IOWR(TEE_IOC_MAGIC, 1, struct tee_att_report)
++
++#endif /* !_MACHINE_TEE_IOCTL_H_ */
+diff --git a/sys/riscv/riscv/tee.c b/sys/riscv/riscv/tee.c
+new file mode 100644
+index 00000000000..6fe9fae5e84
+--- /dev/null
++++ b/sys/riscv/riscv/tee.c
+@@ -0,0 +1,459 @@
++/*-
++ * /dev/tee — PRISM enclave driver: contiguous enclave memory, HAM-isolated.
++ *
++ * Flow:
++ *   1. User opens /dev/tee.
++ *   2. User calls TEE_IOCTL_CREATE(uaddr=enclave_code, size):
++ *        a. Kernel allocates physically contiguous pages (contigmalloc).
++ *        b. Kernel copies enclave code from user buffer (via DMAP).
++ *        c. Kernel maps contiguous pages into user address space.
++ *        d. Kernel passes mapped VA + PAs to BBL via SBI.
++ *        e. BBL measures, signs, programs the CAM entry (inactive until
++ *           cinvoke), and seals caps with the mapped VA.
++ *   3. Kernel returns otype, mapped_va, caps, measurement, sig, pubkey.
++ *   4. Optionally, TEE_IOCTL_GEN_ATT asks BBL for a fresh signed report
++ *      (enclave + BBL measurements over a caller-supplied challenge).
++ *   5. User cinvokes using the sealed caps (PCC.cursor = mapped_va).
++ *   6. On close: sbi_tee_destroy scrubs the pages, clears the CAM entry, and
++ *      retires the color permanently; the kernel then unmaps and contigfree's.
++ *
++ * The kernel guarantees physical contiguity — one CAM entry covers the
++ * exact [base_pa, base_pa + size) range. There is no reserved pool: enclaves
++ * are allocated anywhere in RAM and isolated purely by the CAM color check.
++ *
++ * Colors are never reused (enforced in BBL): once an enclave is destroyed its
++ * color is retired, so a sealed cap leaked from it can never re-validate
++ * against a future enclave. This bounds enclaves-per-boot to the color space.
++ */
++
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <sys/conf.h>
++#include <sys/kernel.h>
++#include <sys/module.h>
++#include <sys/malloc.h>
++#include <sys/proc.h>
++#include <sys/lock.h>
++#include <sys/mutex.h>
++#include <sys/ioccom.h>
++#include <vm/vm.h>
++#include <vm/vm_param.h>
++#include <vm/vm_kern.h>
++#include <vm/vm_page.h>
++#include <vm/pmap.h>
++#include <vm/vm_map.h>
++
++#include <machine/sbi.h>
++#include <machine/tee_ioctl.h>
++
++/* ---- device state ----------------------------------------------------- */
++
++/*
++ * TEE_DBG — /dev/tee debug logging. Define PRISM_DEBUG (e.g. in the kernel
++ * config or CFLAGS) to enable the enclave lifecycle / attestation trace on the
++ * console. Off by default so normal enclave creation is quiet.
++ */
++#ifdef PRISM_DEBUG
++#define	TEE_DBG(...)	printf(__VA_ARGS__)
++#else
++#define	TEE_DBG(...)	do { } while (0)
++#endif
++
++#define	TEE_MAX_ENCLAVE_SZ	(64 * 1024 * 1024)
++
++static inline vm_size_t
++roundup_pow2(vm_size_t v)
++{
++	v--;
++	v |= v >> 1;
++	v |= v >> 2;
++	v |= v >> 4;
++	v |= v >> 8;
++	v |= v >> 16;
++	v |= v >> 32;
++	v++;
++	return (v);
++}
++
++static struct cdev *tee_cdev;
++
++static d_open_t		tee_open;
++static d_close_t	tee_close;
++static d_ioctl_t	tee_ioctl;
++
++static struct cdevsw tee_cdevsw = {
++	.d_version	= D_VERSION,
++	.d_flags	= D_TRACKCLOSE,
++	.d_open		= tee_open,
++	.d_close	= tee_close,
++	.d_ioctl	= tee_ioctl,
++	.d_name		= "tee",
++};
++
++struct tee_fdstate {
++	struct mtx	fs_lock;
++
++	/* Live otype (0 = none).  One enclave per fd; second create → EBUSY. */
++	uint64_t	fs_otype;
++
++	/*
++	 * Contiguous enclave buffer and its user-space mapping.
++	 * Freed on close after sbi_tee_destroy clears the CAM.
++	 */
++	void		*fs_contig_buf;
++	vm_size_t	fs_contig_size;
++	vm_offset_t	fs_user_va;	/* VA mapped into user pmap */
++	vm_map_t	fs_map;		/* user's vm_map */
++};
++
++static void
++tee_fdstate_cleanup(struct tee_fdstate *fs)
++{
++	mtx_lock(&fs->fs_lock);
++	uint64_t    otype      = fs->fs_otype;
++	void       *contig_buf = fs->fs_contig_buf;
++	vm_size_t   contig_sz  = fs->fs_contig_size;
++	vm_offset_t user_va    = fs->fs_user_va;
++	vm_map_t    map        = fs->fs_map;
++	fs->fs_otype       = 0;
++	fs->fs_contig_buf  = NULL;
++	fs->fs_contig_size = 0;
++	fs->fs_user_va     = 0;
++	fs->fs_map         = NULL;
++	mtx_unlock(&fs->fs_lock);
++
++	/*
++	 * Destroy in BBL: scrubs the enclave pages, clears the CAM entry, and
++	 * retires this color permanently (colors are never reused, so a leaked
++	 * sealed cap can never re-validate against a future enclave).
++	 */
++	if (otype != 0)
++		sbi_tee_destroy(otype);
++
++	if (map != NULL && user_va != 0 && contig_sz != 0) {
++		pmap_remove(vm_map_pmap(map), user_va, user_va + contig_sz);
++	}
++
++	if (contig_buf != NULL)
++		contigfree(contig_buf, contig_sz, M_TEMP);
++}
++
++static void
++tee_fdstate_free(void *arg)
++{
++	struct tee_fdstate *fs = arg;
++
++	tee_fdstate_cleanup(fs);
++	mtx_destroy(&fs->fs_lock);
++	free(fs, M_TEMP);
++}
++
++/* ---- cdev operations -------------------------------------------------- */
++
++static int
++tee_open(struct cdev *dev __unused, int flags __unused, int fmt __unused,
++    struct thread *td __unused)
++{
++	struct tee_fdstate *fs;
++
++	fs = malloc(sizeof(*fs), M_TEMP, M_WAITOK | M_ZERO);
++	mtx_init(&fs->fs_lock, "tee_fd", NULL, MTX_DEF);
++	devfs_set_cdevpriv(fs, tee_fdstate_free);
++	return (0);
++}
++
++static int
++tee_close(struct cdev *dev __unused, int flags __unused, int fmt __unused,
++    struct thread *td __unused)
++{
++	struct tee_fdstate *fs;
++
++	if (devfs_get_cdevpriv((void **)&fs) != 0)
++		return (0);
++
++	tee_fdstate_cleanup(fs);
++	return (0);
++}
++
++static int
++tee_ioctl(struct cdev *dev, u_long cmd, caddr_t data,
++    int flags __unused, struct thread *td)
++{
++	struct tee_fdstate *fs;
++	int error = 0;
++
++	if (devfs_get_cdevpriv((void **)&fs) != 0)
++		return (ENXIO);
++
++	switch (cmd) {
++
++	case TEE_IOCTL_GEN_ATT: {
++		struct tee_att_report *tar = (struct tee_att_report *)data;
++
++		/*
++		 * A report may only be requested for the enclave created on this
++		 * fd: the fd is the handle that proves the caller owns the
++		 * enclave, so an arbitrary otype must not be forwarded to the HMM
++		 * (which would otherwise sign reports for other processes'
++		 * enclaves on request).
++		 */
++		mtx_lock(&fs->fs_lock);
++		uint64_t live_otype = fs->fs_otype;
++		mtx_unlock(&fs->fs_lock);
++		if (live_otype == 0 || tar->tar_otype != live_otype)
++			return (EINVAL);
++
++		/* The HMM reads the inputs from and writes the outputs to this
++		 * wired, physically contiguous buffer. */
++		void *cap_buf = contigmalloc(sizeof(struct tee_att_report), M_TEMP, M_WAITOK | M_ZERO,
++			0, ~(vm_paddr_t)0, 16, 0);
++
++		/* inputs: otype (8 bytes) + challenge (TEE_MEASUREMENT_SZ) */
++		memcpy(cap_buf, tar, 8 + TEE_MEASUREMENT_SZ);
++
++		struct sbi_ret r = sbi_tee_gen_att((uint64_t)vtophys(cap_buf));
++		if (r.error != 0) {
++			contigfree(cap_buf, sizeof(struct tee_att_report), M_TEMP);
++			return (EIO);
++		}
++
++		/* Copy the HMM's outputs back into the caller's report. */
++		struct tee_att_report *out = (struct tee_att_report *)cap_buf;
++		memcpy(tar->tar_measurement, out->tar_measurement,
++		    TEE_MEASUREMENT_SZ);
++		memcpy(tar->tar_bbl_measurement, out->tar_bbl_measurement,
++		    TEE_MEASUREMENT_SZ);
++		memcpy(tar->tar_attest_sig, out->tar_attest_sig,
++		    TEE_ATTEST_SIG_SZ);
++		TEE_DBG("tee: attestation report for otype %lu signed\n",
++		    (unsigned long)live_otype);
++
++		contigfree(cap_buf, sizeof(struct tee_att_report), M_TEMP);
++		break;
++	}
++
++	case TEE_IOCTL_CREATE: {
++		struct tee_ioctl_create *c = (struct tee_ioctl_create *)data;
++
++		vm_offset_t user_va  = (vm_offset_t)c->tic_uaddr;
++		vm_size_t   enc_size = (vm_size_t)c->tic_size;
++
++		/* Only one live enclave per fd */
++		mtx_lock(&fs->fs_lock);
++		int already_live = (fs->fs_otype != 0);
++		mtx_unlock(&fs->fs_lock);
++		if (already_live)
++			return (EBUSY);
++
++		if (enc_size == 0 || (enc_size & PAGE_MASK) != 0 ||
++		    enc_size > TEE_MAX_ENCLAVE_SZ)
++			return (EINVAL);
++		if ((user_va & PAGE_MASK) != 0)
++			return (EINVAL);
++
++		/*
++		 * Step 1: Allocate physically contiguous buffer.
++		 * Round up to power-of-2 pages with natural alignment so
++		 * the TEE CAM NAPOT encoding can represent it in one entry.
++		 */
++		vm_size_t alloc_size = roundup_pow2(enc_size);
++		void *enc_buf = contigmalloc(alloc_size, M_TEMP, M_WAITOK | M_ZERO,
++		    0, ~(vm_paddr_t)0, alloc_size, 0);
++		if (enc_buf == NULL)
++			return (ENOMEM);
++
++		vm_paddr_t base_pa = vtophys(enc_buf);
++
++		/*
++		 * Step 2: Wire user pages and copy content via DMAP.
++		 * We wire → pmap_extract → read via DMAP → unwire.
++		 * This avoids copyin (which needs a tagged user capability
++		 * that the ioctl framework may not preserve in hybrid kernel).
++		 */
++		vm_map_t src_map = &td->td_proc->p_vmspace->vm_map;
++		pmap_t   src_pmap = vmspace_pmap(td->td_proc->p_vmspace);
++
++		/*
++		 * The whole rounded-up region is remapped below, so the caller's
++		 * mapping must cover all of it (the runtime always maps the
++		 * rounded size); otherwise PTEs would be installed outside any
++		 * vm_map entry.
++		 */
++		error = vm_map_wire(src_map, user_va, user_va + alloc_size,
++		    VM_MAP_WIRE_USER | VM_MAP_WIRE_NOHOLES);
++		if (error != KERN_SUCCESS) {
++			contigfree(enc_buf, alloc_size, M_TEMP);
++			return (ENOMEM);
++		}
++
++		vm_size_t npages = enc_size / PAGE_SIZE;
++		vm_size_t alloc_pages = alloc_size / PAGE_SIZE;
++		for (vm_size_t i = 0; i < npages; i++) {
++			vm_paddr_t src_pa = pmap_extract(src_pmap,
++			    user_va + i * PAGE_SIZE);
++			void *src = (void *)PHYS_TO_DMAP(src_pa);
++			memcpy((uint8_t *)enc_buf + i * PAGE_SIZE, src,
++			    PAGE_SIZE);
++		}
++
++		vm_map_unwire(src_map, user_va, user_va + alloc_size,
++		    VM_MAP_WIRE_USER);
++
++		/*
++		 * Step 3: Replace page table entries at the SAME user VA.
++		 * The vm_map entry from userspace mmap already exists with
++		 * correct VA range and permissions — only swap the physical
++		 * pages via pmap. This avoids corrupting CheriBSD's
++		 * vm_map reservation tracking.
++		 */
++		vm_offset_t map_va = user_va;
++
++		/* Clear old anonymous PTEs */
++		pmap_remove(src_pmap, map_va, map_va + alloc_size);
++
++		/* Map the enclave's contiguous pages at the same VA */
++		for (vm_size_t i = 0; i < alloc_pages; i++) {
++			vm_paddr_t pa = base_pa + i * PAGE_SIZE;
++			pmap_enter(src_pmap, map_va + i * PAGE_SIZE,
++			    PHYS_TO_VM_PAGE(pa), VM_PROT_ALL,
++			    PMAP_ENTER_WIRED | PMAP_ENTER_NOSLEEP, 0);
++		}
++
++		TEE_DBG("tee: remapped enclave at VA 0x%lx (PA 0x%lx, %lu/%lu pages)\n",
++		    (unsigned long)map_va, (unsigned long)base_pa,
++		    (unsigned long)npages, (unsigned long)alloc_pages);
++
++		/*
++		 * Step 4: Prepare cap_buf and call BBL.
++		 * BBL seals PCC with cursor = map_va (the user-accessible VA).
++		 */
++		/*
++		 * cap_buf layout:
++		 *   [0..15]    sealed code cap (OUT)
++		 *   [16..31]   sealed data cap (OUT)
++		 *   [32..63]   measurement (OUT)
++		 *   [64..127]  attestation sig (OUT)
++		 *   [128..159] pubkey (OUT)
++		 *   [160..167] base PA (OUT)
++		 *   [168+]     page PAs (IN, npages entries)
++		 *   [168+npages*8]     cap_relocs_off (IN, 8 bytes)
++		 *   [168+npages*8+8]   cap_relocs_size (IN, 8 bytes)
++		 *   [168+npages*8+16]  elf_text_vma (IN, 8 bytes)
++		 *   [168+npages*8+24]  static_size (IN, 8 bytes)
++		 */
++		size_t cap_buf_sz = 168 + alloc_pages * sizeof(vm_paddr_t) + 32;
++		void *cap_buf = contigmalloc(cap_buf_sz, M_TEMP, M_WAITOK | M_ZERO,
++		    0, ~(vm_paddr_t)0, 16, 0);
++		if (cap_buf == NULL) {
++			pmap_remove(src_pmap, map_va, map_va + alloc_size);
++			contigfree(enc_buf, alloc_size, M_TEMP);
++			return (ENOMEM);
++		}
++		vm_paddr_t cap_pa = vtophys(cap_buf);
++
++		/* Fill page PAs — contiguous by construction */
++		vm_paddr_t *pa_arr = (vm_paddr_t *)((uint8_t *)cap_buf + 168);
++		for (vm_size_t i = 0; i < alloc_pages; i++)
++			pa_arr[i] = base_pa + i * PAGE_SIZE;
++
++		/* Append cap_relocs info for BBL */
++		uint64_t *cap_relocs_info = (uint64_t *)((uint8_t *)cap_buf + 168 + alloc_pages * sizeof(vm_paddr_t));
++		cap_relocs_info[0] = c->tic_cap_relocs_off;
++		cap_relocs_info[1] = c->tic_cap_relocs_size;
++		cap_relocs_info[2] = c->tic_elf_text_vma;
++		cap_relocs_info[3] = c->tic_static_size;
++
++		struct sbi_ret r = sbi_tee_create(
++		    (uint64_t)map_va,
++		    (uint64_t)alloc_size,
++		    (uint64_t)c->tic_pvt_slots,
++		    (uint64_t)cap_pa);
++
++		uint64_t otype        = (uint64_t)r.error;
++		uint64_t entry_va_out = (uint64_t)r.value;
++
++		if (otype == 0) {
++			/*
++			 * The HMM rejected the enclave. Undo only the PTE swap
++			 * (as tee_fdstate_cleanup does): the caller's vm_map
++			 * entry and reservation stay intact, so its later
++			 * munmap() behaves normally. Removing the map entry here
++			 * left a reservation without entries and panicked the
++			 * kernel on that munmap.
++			 */
++			pmap_remove(src_pmap, map_va, map_va + alloc_size);
++			contigfree(cap_buf, cap_buf_sz, M_TEMP);
++			contigfree(enc_buf, alloc_size, M_TEMP);
++			return (EPERM);
++		}
++
++		TEE_DBG("tee: enclave created (contiguous, CAM-isolated)\n");
++		TEE_DBG("tee: otype=%lu va=0x%lx size=0x%lx (alloc=0x%lx) pa=0x%lx\n",
++		    (unsigned long)otype,
++		    (unsigned long)map_va,
++		    (unsigned long)enc_size,
++		    (unsigned long)alloc_size,
++		    (unsigned long)base_pa);
++
++		mtx_lock(&fs->fs_lock);
++		fs->fs_otype       = otype;
++		fs->fs_contig_buf  = enc_buf;
++		fs->fs_contig_size = alloc_size;
++		fs->fs_user_va     = map_va;
++		fs->fs_map         = src_map;
++		mtx_unlock(&fs->fs_lock);
++
++		c->tic_otype    = otype;
++		c->tic_entry_va = entry_va_out;
++
++#if __has_feature(capabilities)
++		uintptr_t *cap_ptr = (uintptr_t *)cap_buf;
++		c->tic_code_cap = cap_ptr[0];
++		c->tic_data_cap = cap_ptr[1];
++#endif
++		memcpy(c->tic_measurement,
++		    (uint8_t *)cap_buf + 32,  TEE_MEASUREMENT_SZ);
++		memcpy(c->tic_attest_sig,
++		    (uint8_t *)cap_buf + 64,  TEE_ATTEST_SIG_SZ);
++		memcpy(c->tic_attest_pubkey,
++		    (uint8_t *)cap_buf + 128, TEE_ATTEST_KEY_SZ);
++
++		contigfree(cap_buf, cap_buf_sz, M_TEMP);
++		break;
++	}
++
++	default:
++		error = ENOTTY;
++		break;
++	}
++
++	return (error);
++}
++
++/* ---- module lifecycle ------------------------------------------------- */
++
++static int
++tee_modevent(module_t mod __unused, int type, void *data __unused)
++{
++	switch (type) {
++	case MOD_LOAD:
++		tee_cdev = make_dev(&tee_cdevsw, 0,
++		    UID_ROOT, GID_WHEEL, 0600, "tee");
++		if (tee_cdev == NULL)
++			return (ENOMEM);
++		printf("tee: /dev/tee registered\n");
++		return (0);
++	case MOD_UNLOAD:
++		if (tee_cdev != NULL) {
++			destroy_dev(tee_cdev);
++			tee_cdev = NULL;
++		}
++		return (0);
++	default:
++		return (EOPNOTSUPP);
++	}
++}
++
++static moduledata_t tee_mod = { "tee", tee_modevent, NULL };
++DECLARE_MODULE(tee, tee_mod, SI_SUB_DRIVERS, SI_ORDER_MIDDLE);
++MODULE_VERSION(tee, 1);

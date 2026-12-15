@@ -1,0 +1,25 @@
+# HMM footprint, measured 2026-12-10 (FPGA) and 2026-12-15 (QEMU) with utils_script/hmm_footprint.sh
+
+## FPGA (GFE) firmware, build of 2026-05-11 (submission-era tree)
+firmware: build/bbl-gfe-baremetal-riscv64-purecap-build/bbl
+  ELF file size (with symbols)         : 294.7 KB (301744 bytes)
+  stripped ELF file size               : 49.6 KB (50832 bytes)
+  loaded footprint text+data+bss       : 73.5 KB  (text 33.9 KB, data 3.5 KB, bss 36.0 KB)
+  of which TEE + crypto objects        : 8.5 KB  (ed25519.o sha256.o sha512.o tee_color.o )
+  changes vs upstream riscv-pk (0cb596c): 26 files changed, 7529 insertions(+), 6 deletions(-)
+    HACL* imports: 7 files changed, 3760 insertions(+)
+Reading: the paper's Sec. VI.B figure (273.7 KB) is of the kind of the first line (unstripped
+ELF file, symbol tables included); the memory the HMM occupies at run time is the text+data+bss line.
+
+## QEMU firmware, current tree (includes the HACL* Ed25519/SHA-256 objects; since the fixes of 2026-12-15 the
+## Ed25519 signing code is linked, each of the 8 per-hart M-mode stacks is 16 KB instead of 4 KB (+96 KB bss),
+## and the firmware is linked with --gc-sections, see README "Changes since submission" 10)
+firmware: /home/emrtreu/cheri/build/bbl-baremetal-riscv64-purecap-build/bbl
+  ELF file size (with symbols)         : 605.6 KB (620168 bytes)
+  stripped ELF file size               : 83.6 KB (85576 bytes)
+  loaded footprint text+data+bss       : 193.7 KB  (text 55.1 KB, data 5.4 KB, bss 133.3 KB)
+  of which TEE + crypto objects        : 38.7 KB  (Hacl_Ed25519.o Hacl_SHA2_256.o tee_color.o )
+  changes vs upstream riscv-pk (0cb596c): 21 files changed, 6343 insertions(+), 24 deletions(-)
+    HACL* imports: 7 files changed, 3759 insertions(+)
+Reading: the paper's Sec. VI.B figure (273.7 KB) is of the kind of the first line (unstripped
+ELF file, symbol tables included); the memory the HMM occupies at run time is the text+data+bss line.

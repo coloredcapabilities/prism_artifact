@@ -1,0 +1,1833 @@
+diff --git a/builds/Resources/Include_Common.mk b/builds/Resources/Include_Common.mk
+index c9241a4..1247b20 100644
+--- a/builds/Resources/Include_Common.mk
++++ b/builds/Resources/Include_Common.mk
+@@ -60,7 +60,7 @@ BSC_COMPILATION_FLAGS += \
+ 	-suppress-warnings G0020 -steps-max-intervals 10000000   \
+ 	-steps-warn-interval 1000000 \
+ 	-promote-warnings T0054 \
+-	+RTS -K128M -RTS  -show-range-conflict -show-schedule
++	+RTS -K3G -M64G -RTS  -show-range-conflict -show-schedule
+ 
+ #	-D NO_SPEC_TRAINING -D NO_SPEC_REDIRECT -D NO_SPEC_STRAIGHT_PATH -D SPEC_RSB_FIXUP -D NO_SPEC_RSB_PUSH -D NO_SPEC_STL
+ 
+diff --git a/builds/Resources/Include_bluesim.mk b/builds/Resources/Include_bluesim.mk
+index cf231d1..7109fb9 100644
+--- a/builds/Resources/Include_bluesim.mk
++++ b/builds/Resources/Include_bluesim.mk
+@@ -47,7 +47,7 @@ BSC_C_FLAGS += \
+ .PHONY: simulator
+ simulator: build_dir/Top_HW_Side.bo
+ 	@echo "INFO: linking bsc-compiled objects into Bluesim executable"
+-	bsc -sim -parallel-sim-link 8 +RTS -K128M -RTS \
++	bsc -sim -parallel-sim-link 8 +RTS -K3G -M64G -RTS \
+ 		$(TMP_DIRS) \
+ 		-e $(TOPMODULE) -o ./$(SIM_EXE_FILE) \
+ 		$(BSC_C_FLAGS) \
+diff --git a/src_Core/CPU/Core.bsv b/src_Core/CPU/Core.bsv
+index 3b56a23..0381bd8 100644
+--- a/src_Core/CPU/Core.bsv
++++ b/src_Core/CPU/Core.bsv
+@@ -60,6 +60,7 @@ import Connectable::*;
+ import Types::*;
+ import ProcTypes::*;
+ import CacheUtils::*;
++import TeeCam::*;
+ import TlbTypes::*;
+ import SynthParam::*;
+ import VerificationPacket::*;
+@@ -278,8 +279,16 @@ module mkCore#(CoreId coreId)(Core);
+ 
+    // ================================================================
+ 
++    // Bluespec: CsrFile including external interrupt request methods
++    CsrFile csrf <- mkCsrFile(zeroExtend(coreId)); // hartid in CSRF should be core id
++
+     // front end
+-    FetchStage fetchStage <- mkFetchStage;
++    let fetchInput = (interface FetchInput;
++        method teeCamCheck = csrf.teeCamCheckFetch;
++        method teeIdShift  = csrf.teeIdShift;
++        method teeIdMax    = csrf.teeIdMax;
++    endinterface);
++    FetchStage fetchStage <- mkFetchStage(fetchInput);
+     ITlb iTlb = fetchStage.iTlbIfc;
+     ICoCache iMem = fetchStage.iMemIfc;
+ 
+@@ -294,9 +303,6 @@ module mkCore#(CoreId coreId)(Core);
+     // back end
+     RFileSynth rf <- mkRFileSynth;
+ 
+-    // Bluespec: CsrFile including external interrupt request methods
+-    CsrFile csrf <- mkCsrFile(zeroExtend(coreId)); // hartid in CSRF should be core id
+-
+     RegRenamingTable regRenamingTable <- mkRegRenamingTable;
+     EpochManager epochManager <- mkEpochManager;
+     SpecTagManager specTagManager <- mkSpecTagManager;
+@@ -415,6 +421,9 @@ module mkCore#(CoreId coreId)(Core);
+                 method rf_rd1 = cast(rf.read[aluRdPort(i)].rd1);
+                 method rf_rd2 = cast(rf.read[aluRdPort(i)].rd2);
+                 method csrf_rd = csrf.rd;
++                method teeIdShift = csrf.teeIdShift;
++                method teeIdMax   = csrf.teeIdMax;
++                method curPrv     = csrf.curPrv;
+                 method scaprf_rd = csrf.scrRd;
+                 method rob_getPC = rob.getOrigPC[i].get;
+                 method rob_getPredPC = rob.getOrigPredPC[i].get;
+@@ -501,6 +510,10 @@ module mkCore#(CoreId coreId)(Core);
+             method rf_rd1 = cast(rf.read[memRdPort].rd1);
+             method rf_rd2 = cast(rf.read[memRdPort].rd2);
+             method csrf_rd = csrf.rd;
++            method teeCamCheck = csrf.teeCamCheck;
++            method teeCamLookupPvt = csrf.teeCamLookupPvt;
++            method teeIdShift = csrf.teeIdShift;
++            method teeIdMax   = csrf.teeIdMax;
+             method scaprf_rd = csrf.scrRd;
+             method rob_getPC = rob.getOrigPC[valueof(AluExeNum)].get; // last getPC port
+             method rob_setExecuted_doFinishMem = rob.setExecuted_doFinishMem;
+@@ -716,6 +729,8 @@ module mkCore#(CoreId coreId)(Core);
+         method setFetchWaitFlush    = fetchStage.setWaitFlush;
+ `endif
+         method incrementEpoch = epochManager.incrementEpoch;
++        method getEpoch = epochManager.getEpoch;
++        method redirectPcToEpoch = fetchStage.redirectToEpoch;
+         method commitCsrInstOrInterrupt = csrInstOrInterruptInflight_commit._write(False);
+         method doStats = coreFix.doStatsIfc._read;
+         method Bool checkDeadlock;
+diff --git a/src_Core/CPU/CsrFile.bsv b/src_Core/CPU/CsrFile.bsv
+index 83da4ab..ae2fd27 100644
+--- a/src_Core/CPU/CsrFile.bsv
++++ b/src_Core/CPU/CsrFile.bsv
+@@ -56,6 +56,7 @@ import BuildVector::*;
+ import CHERICap::*;
+ import CHERICC_Fat::*;
+ import ISA_Decls_CHERI::*;
++import TeeCam::*;
+ 
+ // ================================================================
+ // BSV additional libs
+@@ -192,6 +193,28 @@ interface CsrFile;
+    (* always_ready, always_enabled *)
+    method Action send_performance_events (Vector #(No_Of_Evts, Bit #(Report_Width)) evts);
+ `endif
++   // TEE CAM access check (called from memory pipeline). vaddr is the
++   // pre-translation address of the same access, used by the
++   // mapping-rigidity check (see TeeCam.bsv).
++   method Bool teeCamCheck(Addr paddr, Addr vaddr, Bit#(7) accessColor);
++   // TEE CAM access check (called from fetch pipeline — separate port)
++   method Bool teeCamCheckFetch(Addr paddr, Addr vaddr, Bit#(7) accessColor);
++   // TEE CAM color-active check (for seal bypass on cinvoke'd caps)
++   method Bool teeCamIsColorActive(Bit#(7) color);
++   // TEE CAM activate/deactivate (called by cinvoke and texit at commit)
++   method Action teeCamActivateColor(Bit#(7) color);
++   method Action teeCamDeactivateColor(Bit#(7) color);
++   // TEE PVT lookup — where to fetch temporal-safety bit for a given otype
++   method TeePvtLookup teeCamLookupPvt(Bit#(21) otype);
++   // Precomputed TEE otype-layout values (from CSR 0x39A). Direct reg reads,
++   // suitable for the fetch/mem/commit hot paths without csrf.rd contention.
++   method Bit#(5)  teeIdShift;
++   method Bit#(7)  teeIdMax;
++   method Bit#(21) teePvtMask;
++   // Current privilege level — one-shot read of prv_reg for consumers that
++   // need to gate operations (e.g. cc_set_type into TEE range must be
++   // M-mode-only to prevent forging enclave-membership).
++   method Bit#(2) curPrv;
+ endinterface
+ 
+ // Fancy Reg functions
+@@ -653,6 +676,46 @@ module mkCsrFile #(Data hartid)(CsrFile);
+     Reg#(Data) ccp_csr <- mkCsrReg(0);
+     Reg#(Data) ccpt_csr <- mkCsrReg('h1ffffc);
+ 
++    // TEE CAM instance
++    TeeCam tee_cam <- mkTeeCam;
++    Reg#(Data) tee_cam_idx_csr = (interface Reg;
++        method Data _read = tee_cam.readIdx;
++        method Action _write(Data x) = tee_cam.writeIdx(x);
++    endinterface);
++    Reg#(Data) tee_cam_base_csr = (interface Reg;
++        method Data _read = tee_cam.readBase;
++        method Action _write(Data x) = tee_cam.writeBase(x);
++    endinterface);
++    Reg#(Data) tee_cam_top_csr = (interface Reg;
++        method Data _read = tee_cam.readTop;
++        method Action _write(Data x) = tee_cam.writeTop(x);
++    endinterface);
++    Reg#(Data) tee_cam_color_csr = (interface Reg;
++        method Data _read = tee_cam.readColor;
++        method Action _write(Data x) = tee_cam.writeColor(x);
++    endinterface);
++    Reg#(Data) tee_cam_vbase_csr = (interface Reg;
++        method Data _read = tee_cam.readVBase;
++        method Action _write(Data x) = tee_cam.writeVBase(x);
++    endinterface);
++    Reg#(Data) tee_cam_pvt_csr = (interface Reg;
++        method Data _read = tee_cam.readPvt;
++        method Action _write(Data x) = tee_cam.writePvt(x);
++    endinterface);
++    Reg#(Data) tee_cam_pvt_sz_csr = (interface Reg;
++        method Data _read = tee_cam.readPvtSz;
++        method Action _write(Data x) = tee_cam.writePvtSz(x);
++    endinterface);
++    Reg#(Data) tee_id_width_csr = (interface Reg;
++        method Data _read = tee_cam.readIdWidth;
++        method Action _write(Data x) = tee_cam.writeIdWidth(x);
++    endinterface);
++    // U-mode read-only alias: same read as 0x39A, writes silently ignored.
++    Reg#(Data) tee_id_width_u_csr = (interface Reg;
++        method Data _read = tee_cam.readIdWidth;
++        method Action _write(Data x) = noAction;
++    endinterface);
++
+     // stval (sbadaddr in spike)
+     Reg#(Data) stval_csr <- mkCsrReg(0);
+     // Capability cause register
+@@ -916,6 +979,15 @@ module mkCsrFile #(Data hartid)(CsrFile);
+             csrAddrMIMPID:     mimpid_csr;
+             csrAddrMHARTID:    mhartid_csr;
+             csrAddrMCCSR:      mccsr_csr;
++            csrAddrTEE_CAM_IDX:   tee_cam_idx_csr;
++            csrAddrTEE_CAM_BASE:  tee_cam_base_csr;
++            csrAddrTEE_CAM_TOP:   tee_cam_top_csr;
++            csrAddrTEE_CAM_COLOR: tee_cam_color_csr;
++            csrAddrTEE_CAM_VBASE: tee_cam_vbase_csr;
++            csrAddrTEE_CAM_PVT:   tee_cam_pvt_csr;
++            csrAddrTEE_CAM_PVT_SZ: tee_cam_pvt_sz_csr;
++            csrAddrTEE_ID_WIDTH:   tee_id_width_csr;
++            csrAddrTEE_ID_WIDTH_U: tee_id_width_u_csr;
+ `ifdef PERFORMANCE_MONITORING
+             //csrAddrMCOUNTERINHIBIT: perf_counters.inhibit;
+             csrAddrMCOUNTERINHIBIT: mcountinhibit_reg;
+@@ -1502,4 +1574,39 @@ module mkCsrFile #(Data hartid)(CsrFile);
+ `ifdef PERFORMANCE_MONITORING
+     method send_performance_events = perf_counters.send_performance_events;
+ `endif
++
++    method Bool teeCamCheck(Addr paddr, Addr vaddr, Bit#(7) accessColor);
++        if (prv_reg == prvM)
++            return True;
++        else
++            return tee_cam.checkAccess(paddr, vaddr, accessColor);
++    endmethod
++
++    method Bool teeCamCheckFetch(Addr paddr, Addr vaddr, Bit#(7) accessColor);
++        if (prv_reg == prvM)
++            return True;
++        else
++            return tee_cam.checkAccessFetch(paddr, vaddr, accessColor);
++    endmethod
++
++    method Bool teeCamIsColorActive(Bit#(7) color);
++        return False;  // isColorActive method removed from TeeCam (dead code)
++    endmethod
++
++    method Action teeCamActivateColor(Bit#(7) color);
++        tee_cam.activateColor(color);
++    endmethod
++
++    method Action teeCamDeactivateColor(Bit#(7) color);
++        tee_cam.deactivateColor(color);
++    endmethod
++
++    method TeePvtLookup teeCamLookupPvt(Bit#(21) otype);
++        return tee_cam.lookupPvt(otype);
++    endmethod
++
++    method Bit#(5)  teeIdShift = tee_cam.teeIdShift;
++    method Bit#(7)  teeIdMax   = tee_cam.teeIdMax;
++    method Bit#(21) teePvtMask = tee_cam.teePvtMask;
++    method Bit#(2)  curPrv     = prv_reg;
+ endmodule
+diff --git a/src_Core/ISA/ISA_Decls_CHERI.bsv b/src_Core/ISA/ISA_Decls_CHERI.bsv
+index 496e452..943dff3 100755
+--- a/src_Core/ISA/ISA_Decls_CHERI.bsv
++++ b/src_Core/ISA/ISA_Decls_CHERI.bsv
+@@ -165,7 +165,8 @@ Bit #(7) f7_cap_TwoOp           = 7'h7f;
+ 
+ // 5'h00 unused
+ Bit #(5) rd_cap_CCall          = 5'h01;
+-// 5'h02-5'h1f unused
++Bit #(5) rd_cap_TExit          = 5'h02;
++// 5'h03-5'h1f unused
+ 
+ // ================================================================
+ // f7_cap_TwoOp opcode subdivision
+diff --git a/src_Core/RISCY_OOO/procs/RV64G_OOO/AluExePipeline.bsv b/src_Core/RISCY_OOO/procs/RV64G_OOO/AluExePipeline.bsv
+index 1cb6dd0..0af5d95 100644
+--- a/src_Core/RISCY_OOO/procs/RV64G_OOO/AluExePipeline.bsv
++++ b/src_Core/RISCY_OOO/procs/RV64G_OOO/AluExePipeline.bsv
+@@ -187,6 +187,12 @@ interface AluExeInput;
+     method CapPipe rf_rd2(PhyRIndx rindx);
+     // CSR file
+     method Data csrf_rd(CSR csr);
++    // TEE otype-layout params (precomputed from CSR 0x39A) — direct wire read.
++    method Bit#(5) teeIdShift;
++    method Bit#(7) teeIdMax;
++    // Current privilege level — used to gate CCSetType into TEE range so
++    // only M-mode (BBL) can produce sealed caps with tee_id != 0.
++    method Bit#(2) curPrv;
+     // Special Capability Register file.
+     method CapReg scaprf_rd(SCR csr);
+     // ROB
+@@ -402,7 +408,9 @@ module mkAluExePipeline#(AluExeInput inIfc)(AluExePipeline);
+         // execution
+         Data ccp = inIfc.csrf_rd(csrAddrCCP);
+         Bit# (21) ccpt = cast(inIfc.csrf_rd(csrAddrCCPT)[20:0]);
+-        ExecResult exec_result = basicExec(x.dInst, x.rVal1, x.rVal2, cast(x.pc), cast(x.ppc), x.orig_inst, ccpt);
++        Bit#(5) teePvtShift = inIfc.teeIdShift;
++        Bit#(2) prv = inIfc.curPrv;
++        ExecResult exec_result = basicExec(x.dInst, x.rVal1, x.rVal2, cast(x.pc), cast(x.ppc), x.orig_inst, ccpt, teePvtShift, prv);
+ 
+         Bool link = (case (x.dInst.iType)
+                 J, CJAL, CJALR, Jr: isValid(x.dst);
+@@ -432,8 +440,13 @@ module mkAluExePipeline#(AluExeInput inIfc)(AluExePipeline);
+         // when inst needs to store scrData in ROB, it must have iType = Scr, cannot mispredict
+         if(isValid(x.dInst.scr)) begin
+             // doAssert(x.dInst.iType == Scr, "Only Scr inst needs to update scrData in ROB"); // Removed because normal instructions can read SCRs
+-            doAssert(!exec_result.controlFlow.mispredict, "Scr inst cannot mispredict");
+-            doAssert(cast(exec_result.controlFlow.nextPc) == x.ppc && x.ppc == addPc(x.pc, 4), "Scr inst ppc = pc+4");
++            // Relaxed: Cap instructions that implicitly read DDC (CToPtr, CFromPtr, etc.)
++            // can mispredict due to decode redirect or NO_SPEC_STRAIGHT_PATH assigning garbage ppc.
++            // This is handled correctly by the pipeline (redirect + re-fetch).
++            if(x.dInst.iType == Scr) begin
++                doAssert(!exec_result.controlFlow.mispredict, "Scr inst cannot mispredict");
++                doAssert(cast(exec_result.controlFlow.nextPc) == x.ppc && x.ppc == addPc(x.pc, 4), "Scr inst ppc = pc+4");
++            end
+         end
+ `ifdef MELTDOWN_CF_MITIGATION
+         // This condition can eliminate Meltdown-CF vulnerabilities for exception conditions that don't need the bounds check result.
+@@ -538,13 +551,28 @@ module mkAluExePipeline#(AluExeInput inIfc)(AluExePipeline);
+ 
+         // handle spec tags for branch predictions
+         // TODO what happens here if we trap?
++        // Only branch-type instructions can legitimately mispredict and redirect.
++        // Non-branch instructions may see mispredict=True due to garbage ppc from
++        // NO_SPEC_STRAIGHT_PATH, but they lack spec_tags and will be squashed when
++        // the actual branch (e.g. CCall) resolves. Ignore their spurious mispredict.
++        Bool is_branch_type = (x.iType == Jr || x.iType == CJALR || x.iType == CCall || x.iType == TExit || x.iType == Br);
++        // TEE cinvoke: suppress speculative redirect so commit can activate CAM
++        // before fetch begins.
++        // otype layout: (tee_id << pvt_shift) | pvt_idx (pvt_shift from CSR 0x39A).
++        // TEE cap iff tee_id != 0 AND not a reserved otype (0x1FFFFC..0x1FFFFF).
++        Bool isTeeCall = False;
++        if (x.iType == CCall) begin
++            CapPipe npc = cast(x.controlFlow.nextPc);
++            Bit#(21) npcOtype = truncate(getCCType(npc));
++            Bool npcReserved = (npcOtype[20:2] == 19'h7FFFF);
++            Bit#(5) shift = inIfc.teeIdShift;
++            Bit#(7) npcTeeId = truncate(npcOtype >> shift);
++            isTeeCall = !npcReserved && (npcTeeId != 0);
++        end
+         (* split *)
+-        if (x.controlFlow.mispredict) (* nosplit *) begin
+-            // wrong branch predictin, we must have spec tag
++        if (x.controlFlow.mispredict && is_branch_type && !isTeeCall) (* nosplit *) begin
+             doAssert(isValid(x.spec_tag), "mispredicted branch must have spec tag");
+             inIfc.redirect(cast(x.controlFlow.nextPc), validValue(x.spec_tag), x.tag, exeToFin.spec_bits);
+-            // must be a branch, train branch predictor
+-            doAssert(x.iType == Jr || x.iType == CJALR || x.iType == CCall || x.iType == Br, "only jr, br, cjalr, and ccall can mispredict");
+             inIfc.fetch_train_predictors(ToSpecFifo {
+                 data: FetchTrainBP {
+                     pc: cast(x.controlFlow.pc),
+@@ -579,7 +607,7 @@ module mkAluExePipeline#(AluExeInput inIfc)(AluExePipeline);
+             // train branch predictor if needed
+             // since we can only do 1 training in a cycle, split the rule
+             // XXX not training JAL, reduce chance of conflicts
+-            if(x.iType == Jr || x.iType == CJALR || x.iType == CCall || x.iType == Br) begin
++            if(x.iType == Jr || x.iType == CJALR || x.iType == CCall || x.iType == TExit || x.iType == Br) begin
+                 inIfc.fetch_train_predictors(ToSpecFifo {
+                     data: FetchTrainBP {
+                         pc: cast(x.controlFlow.pc),
+diff --git a/src_Core/RISCY_OOO/procs/RV64G_OOO/CommitStage.bsv b/src_Core/RISCY_OOO/procs/RV64G_OOO/CommitStage.bsv
+index 553e9ee..d1cfe7a 100644
+--- a/src_Core/RISCY_OOO/procs/RV64G_OOO/CommitStage.bsv
++++ b/src_Core/RISCY_OOO/procs/RV64G_OOO/CommitStage.bsv
+@@ -144,6 +144,8 @@ interface CommitInput;
+     method Action setFetchWaitFlush;
+ `endif
+     method Action incrementEpoch;
++    method Epoch getEpoch;
++    method Action redirectPcToEpoch(CapMem pc, Epoch targetEpoch);
+     // record if we commit a CSR inst or interrupt
+     method Action commitCsrInstOrInterrupt;
+     // performance
+@@ -175,6 +177,7 @@ typedef struct {
+ 
+ typedef struct {
+     CapMem trap_pc;
++    Maybe#(Epoch) targetEpoch;
+ `ifdef RVFI_DII
+     Dii_Parcel_Id dii_pid;
+ `endif
+@@ -548,7 +551,9 @@ module mkCommitStage#(CommitInput inIfc)(CommitStage);
+     // we commit trap in two cycles: first cycle deq ROB and flush; second
+     // cycle handles trap, redirect and handles system consistency
+     Reg#(Maybe#(CommitTrap)) commitTrap <- mkReg(Invalid); // saves new pc here
+-    Bool pauseCommit = isValid(commitTrap) || inIfc.pauseCommit;
++    // TEE cinvoke: deferred redirect (set in doCommitNormalInst, handled next cycle)
++    Reg#(Maybe#(CapMem)) rg_tee_redirect <- mkReg(Invalid);
++    Bool pauseCommit = isValid(commitTrap) || isValid(rg_tee_redirect) || inIfc.pauseCommit;
+ 
+     FIFO#(RedirectInfo) redirectQ <- mkFIFO;
+     FIFO#(RedirectInfo) redirectQ2 <- mkFIFO; // Nasty hack to avoid killAll killing the epoch change in the Fetch stage.
+@@ -818,7 +823,7 @@ module mkCommitStage#(CommitInput inIfc)(CommitStage);
+        // trap handling & redirect
+        let trap_updates <- csrf.trap(trap.trap, cast(trap.pc), trap.addr, trap.orig_inst);
+        CapPipe new_pc = cast(trap_updates.new_pcc);
+-       redirectQ.enq(RedirectInfo{trap_pc: cast(new_pc)
++       redirectQ.enq(RedirectInfo{trap_pc: cast(new_pc), targetEpoch: Invalid
+ `ifdef RVFI_DII
+                                   , dii_pid: trap.x.dii_pid + (is_16b_inst(trap.orig_inst) ? 1 : 2)
+ `endif
+@@ -863,7 +868,7 @@ module mkCommitStage#(CommitInput inIfc)(CommitStage);
+ 
+         // kill everything, redirect, and increment epoch
+         inIfc.killAll;
+-        redirectQ.enq(RedirectInfo{trap_pc: x.pc
++        redirectQ.enq(RedirectInfo{trap_pc: x.pc, targetEpoch: Invalid
+  `ifdef RVFI_DII
+                                    , dii_pid: x.dii_pid
+  `endif
+@@ -983,7 +988,7 @@ module mkCommitStage#(CommitInput inIfc)(CommitStage);
+            m_ret_updates = tagged Valid ret_updates;
+ `endif
+         end
+-        redirectQ.enq(RedirectInfo{trap_pc: next_pc
++        redirectQ.enq(RedirectInfo{trap_pc: next_pc, targetEpoch: Invalid
+  `ifdef RVFI_DII
+                                    , dii_pid: x.dii_pid + (is_16b_inst(x.orig_inst) ? 1 : 2)
+  `endif
+@@ -1113,6 +1118,12 @@ module mkCommitStage#(CommitInput inIfc)(CommitStage);
+         Bool will_dirty_fpu_state = False;
+         // rename error
+         Maybe#(RenameErrInfo) renameError = Invalid;
++        // TEE CAM action: deferred to end of rule (only last one wins)
++        Maybe#(Bit#(7)) teeActivateColor = Invalid;
++        Maybe#(Bit#(7)) teeDeactivateColor = Invalid;
++        // TEE cinvoke redirect target (saved during commit loop)
++        Maybe#(CapMem) teeRedirectPc = Invalid;
++
+         // incr committed inst cnt at the end of rule
+         SupCnt comInstCnt = 0;
+         SupCnt comUserInstCnt = 0;
+@@ -1258,6 +1269,37 @@ module mkCommitStage#(CommitInput inIfc)(CommitStage);
+                         setLSQAtCommit[i].wset(x.lsqTag);
+                     end
+ 
++                    // TEE CAM activation/deactivation (deferred to end of rule)
++                    if(x.iType == CCall) begin
++                        if(x.ppc_vaddr_csrData matches tagged PPC .newPcc) begin
++                            CapPipe newPccPipe = cast(newPcc);
++                            // otype = (tee_id << pvt_shift) | pvt_idx, where
++                            // pvt_shift = 21 - id_width (from CSR 0x39A). Read
++                            // via dedicated wire, not csrf.rd.
++                            // Exclude reserved otypes (0x1FFFFC..0x1FFFFF).
++                            Bit#(5)  shift    = csrf.teeIdShift;
++                            Bit#(7)  idMax    = csrf.teeIdMax;
++                            Bit#(21) fullOtype = truncate(getCCType(newPccPipe));
++                            Bool reserved = (fullOtype[20:2] == 19'h7FFFF);
++                            Bit#(7) newPccTeeId = truncate(fullOtype >> shift);
++                            if(!reserved && (newPccTeeId >= 1) && (newPccTeeId <= idMax)) begin
++                                teeActivateColor = Valid(newPccTeeId);
++                                teeRedirectPc = Valid(newPcc);
++                                stop = True;
++                            end
++                        end
++                    end
++                    else if(x.iType == TExit) begin
++                        CapPipe currentPcc = cast(x.pc);
++                        Bit#(5)  shift    = csrf.teeIdShift;
++                        Bit#(7)  idMax    = csrf.teeIdMax;
++                        Bit#(21) fullOtype = truncate(getCCType(currentPcc));
++                        Bool reserved = (fullOtype[20:2] == 19'h7FFFF);
++                        Bit#(7) currentTeeId = truncate(fullOtype >> shift);
++                        if(!reserved && (currentTeeId >= 1) && (currentTeeId <= idMax))
++                            teeDeactivateColor = Valid(currentTeeId);
++                    end
++
+                     // inst commit counter
+                     comInstCnt = comInstCnt + 1;
+                     if(csrf.decodeInfo.prv == 0) begin
+@@ -1307,10 +1349,10 @@ module mkCommitStage#(CommitInput inIfc)(CommitStage);
+                     if (opcode == opcMiscMem && funct3 == fnFENCE) fenceCnt = fenceCnt + 1;
+ `ifdef KONATA
+                     case(x.iType)
+-                        Alu, J, Jr, Br, Auipc, Auipcc, CCall, CJAL, CJALR, Cap: begin
++                        Alu, J, Jr, Br, Auipc, Auipcc, CCall, CJAL, CJALR, TExit, Cap: begin
+                             $display("KONATAE\t%0d\t%0d\t0\tAlu4", cur_cycle, x.u_id);
+                             $display("KONATAS\t%0d\t%0d\t0\tC", cur_cycle, x.u_id);
+-                            $fflush; 
++                            $fflush;
+                         end
+                         Ld, St, Lr, Sc, Amo: begin
+                             $display("KONATAE\t%0d\t%0d\t0\tMem4", cur_cycle, x.u_id);
+@@ -1342,6 +1384,20 @@ module mkCommitStage#(CommitInput inIfc)(CommitStage);
+             csrf.fpuInstWr(fflags);
+         end
+ 
++        // TEE CAM: apply deferred activate/deactivate.
++        // When both fire in the same cycle (cinvoke+texit back-to-back),
++        // apply both in program order: activate first, then deactivate.
++        if(isValid(teeActivateColor))
++            csrf.teeCamActivateColor(teeActivateColor.Valid);
++        if(isValid(teeDeactivateColor))
++            csrf.teeCamDeactivateColor(teeDeactivateColor.Valid);
++
++        // TEE cinvoke serialization: signal redirect for next cycle.
++        // Cannot killAll in same rule as superscalar ROB deq.
++        if(teeRedirectPc matches tagged Valid .teePc) begin
++            rg_tee_redirect <= Valid(teePc);
++        end
++
+         // incr inst cnt
+         csrf.incInstret(comInstCnt);
+ 
+@@ -1408,6 +1464,26 @@ module mkCommitStage#(CommitInput inIfc)(CommitStage);
+ `endif
+     endrule
+ 
++    // TEE cinvoke: deferred kill+redirect after activateColor.
++    // Fires the cycle after doCommitNormalInst sets rg_tee_redirect.
++    // We increment the epoch and record the resulting value so pass_redirect
++    // can set f_main_epoch to the exact target via redirectPcToEpoch.
++    // This is immune to races where another incrementEpoch (from rename trap
++    // or ALU redirect) fires between this rule and pass_redirect.
++    rule doTeeCCallRedirect(rg_tee_redirect matches tagged Valid .teePc);
++        rg_tee_redirect <= Invalid;
++        inIfc.killAll;
++        inIfc.incrementEpoch;
++        inIfc.setFetchWaitRedirect;
++        Epoch newEpoch = (inIfc.getEpoch == fromInteger(valueOf(NumEpochs)-1)) ? 0 : inIfc.getEpoch + 1;
++        redirectQ.enq(RedirectInfo{trap_pc: teePc, targetEpoch: Valid(newEpoch)
++`ifdef RVFI_DII
++                                   , dii_pid: 0
++`endif
++        });
++        $display("%0d: [TEE] doTeeCCallRedirect: redirect to %h epoch %d", cur_cycle, teePc, newEpoch);
++    endrule
++
+     rule pre_pass_redirect;
+         redirectQ2.enq(redirectQ.first);
+         redirectQ.deq;
+@@ -1415,11 +1491,17 @@ module mkCommitStage#(CommitInput inIfc)(CommitStage);
+ 
+     rule pass_redirect;
+         RedirectInfo ri <- toGet(redirectQ2).get;
+-        inIfc.redirectPc(ri.trap_pc, 0
++        if (ri.targetEpoch matches tagged Valid .epoch) begin
++            inIfc.redirectPcToEpoch(ri.trap_pc, epoch);
++        end
++        else begin
++            inIfc.redirectPc(ri.trap_pc, 0
+ `ifdef RVFI_DII
+-                         , ri.dii_pid
++                             , ri.dii_pid
+ `endif
+-        );
++            );
++        end
++        $display("%0d: [TEE] pass_redirect: pc = %h targetEpoch = ", cur_cycle, ri.trap_pc, fshow(ri.targetEpoch));
+     endrule
+ 
+ `ifdef KONATA
+diff --git a/src_Core/RISCY_OOO/procs/RV64G_OOO/FetchStage.bsv b/src_Core/RISCY_OOO/procs/RV64G_OOO/FetchStage.bsv
+index 0a17f40..3f9bfab 100644
+--- a/src_Core/RISCY_OOO/procs/RV64G_OOO/FetchStage.bsv
++++ b/src_Core/RISCY_OOO/procs/RV64G_OOO/FetchStage.bsv
+@@ -145,6 +145,10 @@ interface FetchStage;
+         , Dii_Parcel_Id parcel_id
+ `endif
+     );
++    method Action redirectToEpoch(
++        CapMem pc,
++        Epoch targetEpoch
++    );
+ `ifdef INCLUDE_GDB_CONTROL
+    method Action setWaitFlush;
+ `endif
+@@ -386,8 +390,18 @@ typedef union tagged {
+ 
+ // ================================================================
+ 
+-(* synthesize *)
+-module mkFetchStage(FetchStage);
++interface FetchInput;
++    // vaddr is the virtual PC of the same fetch, used by the CAM's
++    // mapping-rigidity check (see TeeCam.bsv).
++    method Bool teeCamCheck(Addr paddr, Addr vaddr, Bit#(7) accessColor);
++    // TEE otype-layout params — precomputed on CSR 0x39A write, updated
++    // rarely (only at enclave setup by BBL). Direct reg reads via dedicated
++    // wires — do not go through csrf.rd port.
++    method Bit#(5) teeIdShift;
++    method Bit#(7) teeIdMax;
++endinterface
++
++module mkFetchStage#(FetchInput inIfc)(FetchStage);
+     // rule ordering: Fetch1 (BTB+TLB) < Fetch2 (decode & dir pred) < redirect method
+     // Fetch1 < Fetch2 to avoid bypassing path on PC and epochs
+ 
+@@ -568,6 +582,8 @@ module mkFetchStage(FetchStage);
+     // and the lookup succeeds.
+     rule doFetch1(started && !waitForRedirect[0] && !waitForFlush[0]);
+         let pc = pc_reg[pc_fetch1_port];
++        if (getAddr(pc) >= 'h80100000)
++            $display("%0d: [TEE] doFetch1: pc=%h", cur_cycle, pc);
+ 
+         // Grab a chain of predictions from the BTB, which predicts targets for the next
+         // set of addresses based on the current PC.
+@@ -600,6 +616,31 @@ module mkFetchStage(FetchStage);
+ `endif
+             match {.buffered_phys_pc, .cause, .allow_cap} = buffered_translation_tlb_resp[buff_match_idx];
+             Addr phys_pc = unpack({buffered_phys_pc[63:12],getAddr(pc)[11:0]});
++            // TEE CAM check on instruction fetch (post-TLB)
++            // Color = tee_id extracted from PCC otype's top id_width bits,
++            // where id_width is set by BBL via CSR 0x39A. Read the precomputed
++            // shift via a dedicated method (not csrf.rd) to keep this cycle
++            // off the CSR read port.
++            //
++            // CHERI reserves the top 4 otypes (0x1FFFFC..0x1FFFFF):
++            //   0x1FFFFF = unsealed, 0x1FFFFE = sentry,
++            //   0x1FFFFD = res0,     0x1FFFFC = res1
++            // All four decode to tee_id=all-1s if naively shifted → would trip
++            // the confinement rule for kernel/user code. Force fetchColor = 0
++            // (non-TEE) for any of these reserved otypes.
++            if (!isValid(cause)) begin
++                CapPipe pcPipe = cast(pc);
++                Bit#(21) pccOtype = truncate(getCCType(pcPipe));
++                // Reserved otypes have all 19 upper bits set (0x1FFFF_).
++                Bool pccReserved = (pccOtype[20:2] == 19'h7FFFF);
++                Bit#(5) shift = inIfc.teeIdShift;
++                Bit#(7) fetchColor = pccReserved ? 0 : truncate(pccOtype >> shift);
++                Bool camAllow = inIfc.teeCamCheck(phys_pc, getAddr(pcPipe), fetchColor);
++                if (!camAllow)
++                    cause = Valid(excInstAccessFault);
++                if (fetchColor != 'h7f)
++                    $display("%0d: [TEE] doFetch1: phys_pc=%h fetchColor=%h camAllow=%b", cur_cycle, phys_pc, fetchColor, camAllow);
++            end
+             // Access main mem or boot rom if no TLB exception
+             Bool access_mmio = False;
+ `ifdef RVFI_DII
+@@ -678,6 +719,8 @@ module mkFetchStage(FetchStage);
+     function Bool f2d_lane_notFull(Integer i) = f2d.enqS[i].canEnq;
+     rule doFetch2(all(f2d_lane_notFull, indexes));
+         let fetch2In = fetch1toFetch2.first;
++        $display("%0d: [TEE] doFetch2: pc=%h main_epoch=%d decode_epoch=%b cause=%b",
++            cur_cycle, decompressPc(fetch2In.pc), fetch2In.main_epoch, fetch2In.decode_epoch, isValid(fetch2In.cause));
+         if (verbosity >= 2) begin
+             if (fetch1toFetch2.notEmpty)
+                 $display("%d Fetch2: fetch2In: ", cur_cycle, fshow (fetch2In));
+@@ -736,6 +779,9 @@ module mkFetchStage(FetchStage);
+                                                  in.decode_epoch == decode_epoch[0]);
+ 
+    rule doDecodeFlush(f2d.deqS[0].canDeq && !isCurrent(f2d.deqS[0].first));
++      $display("%0d: [TEE] doDecodeFlush: main_epoch_notEmpty=%b f_main_epoch=%d decode_epoch=%b in.main_epoch=%d in.decode_epoch=%b",
++          cur_cycle, main_epoch_spec.notEmpty, f_main_epoch, decode_epoch[0],
++          f2d.deqS[0].first.main_epoch, f2d.deqS[0].first.decode_epoch);
+       for (Integer i = 0; i < valueOf(SupSizeX2); i = i + 1)
+          if (f2d.deqS[i].canDeq &&& !isCurrent(f2d.deqS[i].first)) begin
+             pcBlocks.rPort[i].remove(f2d.deqS[i].first.pc.idx);
+@@ -844,6 +890,7 @@ module mkFetchStage(FetchStage);
+ `endif
+ 
+     rule doDecode(f2d.deqS[0].canDeq && isCurrent(f2d.deqS[0].first) && !delay_epoch);
++      $display("%0d: [TEE] doDecode: delay_epoch=%b", cur_cycle, delay_epoch);
+       if (m_used_frag_count matches tagged Valid .used_frag_count) begin
+          for (Integer i = 0; i < valueOf(SupSizeX2) && fromInteger(i) <= used_frag_count; i = i + 1) f2d.deqS[i].deq;
+          if (verbose)
+@@ -1129,8 +1176,7 @@ module mkFetchStage(FetchStage);
+         , Dii_Parcel_Id dii_pid
+ `endif
+     );
+-        if (verbose)
+-        $display("Redirect: newpc %h, old f_main_epoch %d, new f_main_epoch %d, specBits %x",new_pc,f_main_epoch,f_main_epoch+1, specBits);
++        $display("%0d: [TEE] FetchStage.redirect: newpc %h specBits %x", cur_cycle, new_pc, specBits);
+         pc_reg[pc_redirect_port] <= new_pc;
+ `ifdef RVFI_DII
+         dii_pid_reg[pc_redirect_port] <= dii_pid;
+@@ -1149,6 +1195,19 @@ module mkFetchStage(FetchStage);
+         execute_redirect_count <= execute_redirect_count + 1;
+     endmethod
+ 
++    method Action redirectToEpoch(CapMem new_pc, Epoch targetEpoch);
++        $display("%0d: [TEE] FetchStage.redirectToEpoch: newpc %h epoch %d", cur_cycle, new_pc, targetEpoch);
++        pc_reg[pc_redirect_port] <= new_pc;
++        decode_pc_reg[decode_pc_redirect_port] <= getAddr(new_pc);
++        set_main_epoch(targetEpoch, 0);
++        waitForRedirect[1] <= False;
++        waitForFlush[2] <= True;
++`ifdef PERFORMANCE_MONITORING
++        redirect_evt_reg <= True;
++`endif
++        execute_redirect_count <= execute_redirect_count + 1;
++    endmethod
++
+ `ifdef INCLUDE_GDB_CONTROL
+    method Action setWaitFlush;
+       waitForFlush[1] <= True;
+@@ -1159,7 +1218,7 @@ module mkFetchStage(FetchStage);
+     method Action done_flushing() if (waitForFlush[0]);
+         // signal that the pipeline can resume fetching
+         waitForFlush[0] <= False;
+-        if (verbose) $display("%t : Done Flushing",$time());
++        $display("%0d: [TEE] done_flushing: pc_reg = %h", cur_cycle, pc_reg[0]);
+ 
+         // XXX The guard prevents the readyToFetch rule in Core.bsv from firing every cycle
+         // The guard also makes this method sequence before (restricted) redirect method
+diff --git a/src_Core/RISCY_OOO/procs/RV64G_OOO/MemExePipeline.bsv b/src_Core/RISCY_OOO/procs/RV64G_OOO/MemExePipeline.bsv
+index 74461bf..36da001 100644
+--- a/src_Core/RISCY_OOO/procs/RV64G_OOO/MemExePipeline.bsv
++++ b/src_Core/RISCY_OOO/procs/RV64G_OOO/MemExePipeline.bsv
+@@ -84,6 +84,7 @@ import LatencyTimer::*;
+ import CHERICap::*;
+ import CHERICC_Fat::*;
+ import ISA_Decls_CHERI::*;
++import TeeCam::*;
+ import CacheUtils::*;
+ `ifdef PERFORMANCE_MONITORING
+ import PerformanceMonitor::*;
+@@ -136,6 +137,7 @@ typedef struct {
+     CapPipe vaddr;         // virtual addr
+     Maybe#(Addr) objIdAddr;
+     Bit#(7) objIdOffset;
++    Bit#(7) teeCamColor;  // TEE CAM access color (otype of authority cap)
+ `ifdef INCLUDE_TANDEM_VERIF
+     // for those mem instrs that store data
+     Data    store_data;
+@@ -241,6 +243,14 @@ interface MemExeInput;
+     method CapPipe rf_rd2(PhyRIndx rindx);
+     // CSR file
+     method Data csrf_rd(CSR csr);
++    // TEE CAM check (post-TLB, on physical address; vaddr is the
++    // pre-translation address, used for the mapping-rigidity check)
++    method Bool teeCamCheck(Addr paddr, Addr vaddr, Bit#(7) accessColor);
++    // TEE PVT lookup: given a full 21-bit otype, return where to fetch the PVT bit
++    method TeePvtLookup teeCamLookupPvt(Bit#(21) otype);
++    // TEE otype-layout params (precomputed from CSR 0x39A).
++    method Bit#(5) teeIdShift;
++    method Bit#(7) teeIdMax;
+     // Special Capability Register file.
+     method CapReg scaprf_rd(SCR csr);
+     // ROB
+@@ -699,6 +709,12 @@ module mkMemExePipeline#(MemExeInput inIfc)(MemExePipeline);
+         let ccp = inIfc.csrf_rd(csrAddrCCP);
+         let ccpt = inIfc.csrf_rd(csrAddrCCPT)[20:0];
+ 
++        // TEE otype layout — precomputed on CSR 0x39A write.
++        // Read via dedicated wires (NOT the general csrf.rd port) to avoid
++        // the scheduling contention that caused the earlier FPGA boot hang.
++        Bit#(5)  pvtShift = inIfc.teeIdShift;
++        Bit#(21) teeIdMax = zeroExtend(inIfc.teeIdMax);
++
+         // calculate bitmap offset and send to TLB here
+ `ifdef OBJID_DEBUG
+         Maybe#(Addr) objIdVAddr = Valid((getAddr(x.vaddr)>>7) & (-1<<4)); // derive default from VAddr
+@@ -706,23 +722,61 @@ module mkMemExePipeline#(MemExeInput inIfc)(MemExePipeline);
+         Maybe#(Addr) objIdVAddr = Invalid; // default invalid
+ `endif
+         Bit#(7) objIdOffset = 'h0 ;
+-        
+-        if ((ccp != '0) && isValidCap(x.rVal1)) begin 
++        // Set by TEE-PVT denyNoEntry path when pvt_idx > pvt_sz.
++        // ORed into capException below so the memory op faults.
++        Bool teePvtDeny = False;
++
++        if ((ccp != '0) && isValidCap(x.rVal1)) begin
+           let kind = getColorAwareKind(x.rVal1, ccpt);
+           case(kind)
+               matches tagged COLORED .color:
+-                  if ( (x.mem_func == Ld || x.mem_func == St  || x.mem_func == Lr || x.mem_func == Sc || x.mem_func == Amo)) begin
+-                      Bit#(64) byteIndex = zeroExtend(getCCType(x.rVal1) >> 3);   
+-                      Bit#(64) blockAddr = (byteIndex >> 4) << 4; // align down to multiple of 16 bytes
+-                      objIdVAddr = Valid(blockAddr + ccp);
+-                      objIdOffset = truncate(getCCType(x.rVal1));
+-                      $display("[doExeMem]: x.rVal1:",fshow(x.rVal1),
+-                                          " objIdVAddr ", fshow(objIdVAddr), 
+-                                          " objIdOffset:", fshow(objIdOffset),
+-                                          " ccType:", fshow(getCCType(x.rVal1)),
+-                                          " ccp:", fshow(ccp),
+-                                          " ccpt:", fshow(ccpt)
+-                      );
++                  if (x.mem_func == Ld || x.mem_func == St  || x.mem_func == Lr || x.mem_func == Sc || x.mem_func == Amo) begin
++                      // Reuses pvtShift/teeIdMax from outer scope above.
++                      // getColorAwareKind returns COLORED only for sealed caps,
++                      // so unsealed (0x1FFFFF) does NOT reach here.
++                      Bit#(21) teeId = color >> pvtShift;
++                      Bit#(21) pvtIdx = color & ((21'd1 << pvtShift) - 1);
++                      Bool isTeeCap = (teeId >= 1 && teeId <= teeIdMax);
++                      if (isTeeCap) begin
++                          // TEE cap: use per-enclave PVT bitmap (from CAM's pvt_base/pvt_sz).
++                          // Only issue ObjId TLB lookup if pvt_idx > 0 (temporal allocation).
++                          let pvt = inIfc.teeCamLookupPvt(color);
++                          if (pvt.needCheck) begin
++                              objIdVAddr = Valid(pvt.pvtByteAddr & (-1<<4));  // align to 16
++                              // Use bit-within-byte + byte-within-block for the offset.
++                              // 4-bit offset into 16-byte block: (byteAddr & 0xF) selects the byte,
++                              // pvtBitInByte (0-7) is the bit within that byte.
++                              objIdOffset = zeroExtend({pvt.pvtByteAddr[3:0], pvt.pvtBitInByte});
++                              $display("[doExeMem TEE-PVT]: teeId=%d pvtIdx=%d pvtByteAddr:",
++                                       teeId, pvtIdx, fshow(pvt.pvtByteAddr),
++                                       " bit:", fshow(pvt.pvtBitInByte));
++                          end
++                          else if (pvt.denyNoEntry) begin
++                              // Out-of-range pvt_idx: raise a synthetic capability
++                              // exception via teePvtDeny → capException in the
++                              // MemExeToFinish enqueue below.
++                              $display("[doExeMem TEE-PVT DENY]: teeId=%d pvtIdx=%d out-of-range",
++                                       teeId, pvtIdx);
++                              objIdVAddr = Invalid;
++                              teePvtDeny = True;
++                          end
++                          // If pvt_idx==0 (plain TEE cap): CAM color check is sufficient.
++                      end
++                      else if (teeId == 0 && color > 0) begin
++                          // Non-TEE colored cap (tee_id == 0, pvt_idx != 0):
++                          // application-managed otype → global CCP ObjId table.
++                          Bit#(64) byteIndex = zeroExtend(getCCType(x.rVal1) >> 3);
++                          Bit#(64) blockAddr = (byteIndex >> 4) << 4;
++                          objIdVAddr = Valid(blockAddr + ccp);
++                          objIdOffset = truncate(getCCType(x.rVal1));
++                          $display("[doExeMem]: x.rVal1:",fshow(x.rVal1),
++                                              " objIdVAddr ", fshow(objIdVAddr),
++                                              " objIdOffset:", fshow(objIdOffset),
++                                              " ccType:", fshow(getCCType(x.rVal1)),
++                                              " ccp:", fshow(ccp),
++                                              " ccpt:", fshow(ccpt)
++                          );
++                      end
+                   end
+               default:
+                   if(verbose) $display("%0d",cur_cycle," [Color][MemExePipeline][rule:doExeMem]: not colored cap");
+@@ -733,6 +787,17 @@ module mkMemExePipeline#(MemExeInput inIfc)(MemExePipeline);
+         $display("KONATAS\t%0d\t%0d\t0\tMem3", cur_cycle, x.u_id);
+         $fflush;
+ `endif
++        // TEE CAM color: tee_id extracted from top 6 bits of otype (id_width=6).
++        // CHERI reserves the top 4 otypes (0x1FFFFC..0x1FFFFF: unsealed, sentry,
++        // res0, res1). All four naively decode to tee_id=0x3F=63 and would trip
++        // the confinement rule for any S/U-mode DDC access. Force color = 0
++        // (non-TEE) for reserved otypes.
++        Bit#(21) authOtype = truncate(getCCType(x.rVal1));
++        Bool     authReserved = (authOtype[20:2] == 19'h7FFFF);
++        Bit#(7) teeCamColorVal = (isValidCap(x.rVal1) && !authReserved)
++            ? truncate(authOtype >> pvtShift)
++            : 0;
++
+         Addr objIdVAddrValid = fromMaybe(?,objIdVAddr);
+         objIdVAddrs[pack(x.ldstq_tag)] <= objIdVAddrValid;
+         Maybe#(Maybe#(MemTaggedData)) mmObjIdTableEnt = objIdBuf.lookup(MapKeyIndex{key: objIdVAddrValid, index: hash(objIdVAddrValid)});
+@@ -743,6 +808,12 @@ module mkMemExePipeline#(MemExeInput inIfc)(MemExePipeline);
+             end
+         end
+ 
++        // TEE-PVT deny synthesizes a SealViolation on the authority cap (src1).
++        Maybe#(CSR_XCapCause) baseCapExc = capChecksMem(x.rVal1, x.rVal2, x.cap_checks, x.mem_func, x.origBE, ccpt);
++        Maybe#(CSR_XCapCause) capExc = teePvtDeny
++            ? Valid(CSR_XCapCause{cheri_exc_reg: x.cap_checks.rn1, cheri_exc_code: cheriExcSealViolation})
++            : baseCapExc;
++
+         if (isValid(objIdVAddr)) begin // go to next stage by sending to TLB
+             objIdTlb.procReq(DTlbReq {
+                 inst: MemExeToFinish {
+@@ -753,6 +824,7 @@ module mkMemExePipeline#(MemExeInput inIfc)(MemExePipeline);
+                     vaddr: x.vaddr,
+                     objIdAddr: objIdVAddr, //Valid('h80010000),
+                     objIdOffset: objIdOffset,
++                    teeCamColor: teeCamColorVal,
+ `ifdef INCLUDE_TANDEM_VERIF
+                     store_data: x.rVal2,
+                     store_data_BE: origBE,
+@@ -760,7 +832,7 @@ module mkMemExePipeline#(MemExeInput inIfc)(MemExePipeline);
+                     misaligned: memAddrMisaligned(getAddr(x.vaddr), x.origBE),
+                     capStore: isValidCap(x.rVal2) && x.origBE == DataMemAccess(unpack(~0)),
+                     allowCapLoad: getHardPerms(x.rVal1).permitLoadCap && x.origBE == DataMemAccess(unpack(~0)),
+-                    capException: capChecksMem(x.rVal1, x.rVal2, x.cap_checks, x.mem_func, x.origBE, ccpt),
++                    capException: capExc,
+                     check: prepareBoundsCheck(x.rVal1, x.rVal2, almightyCap/*ToDo: pcc*/,
+                                             ddc, getAddr(x.vaddr), accessByteCount, x.cap_checks, ccpt)
+ `ifdef KONATA
+@@ -781,6 +853,7 @@ module mkMemExePipeline#(MemExeInput inIfc)(MemExePipeline);
+                     vaddr: x.vaddr,
+                     objIdAddr: Invalid,
+                     objIdOffset: objIdOffset,
++                    teeCamColor: teeCamColorVal,
+ `ifdef INCLUDE_TANDEM_VERIF
+                     store_data: x.rVal2,
+                     store_data_BE: origBE,
+@@ -788,7 +861,7 @@ module mkMemExePipeline#(MemExeInput inIfc)(MemExePipeline);
+                     misaligned: memAddrMisaligned(getAddr(x.vaddr), x.origBE),
+                     capStore: isValidCap(x.rVal2) && x.origBE == DataMemAccess(unpack(~0)),
+                     allowCapLoad: getHardPerms(x.rVal1).permitLoadCap && x.origBE == DataMemAccess(unpack(~0)),
+-                    capException: capChecksMem(x.rVal1, x.rVal2, x.cap_checks, x.mem_func, x.origBE, ccpt),
++                    capException: capExc,
+                     check: prepareBoundsCheck(x.rVal1, x.rVal2, almightyCap/*ToDo: pcc*/,
+                                             ddc, getAddr(x.vaddr),
+                                             accessByteCount, x.cap_checks, ccpt)
+@@ -851,6 +924,7 @@ module mkMemExePipeline#(MemExeInput inIfc)(MemExePipeline);
+                     // objIdAddr: isValid(cause) ? Valid('h80000100) : objIdPAddr,
+                     objIdAddr: isValid(cause) ? Invalid : objIdPAddr,
+                     objIdOffset: x.objIdOffset,
++                    teeCamColor: x.teeCamColor,
+ `ifdef INCLUDE_TANDEM_VERIF
+                     store_data: x.store_data,
+                     store_data_BE: x.store_data_BE,
+@@ -946,6 +1020,19 @@ module mkMemExePipeline#(MemExeInput inIfc)(MemExePipeline);
+             endcase
+         end
+ 
++        // TEE CAM check: deny access if PA hits a CAM entry with wrong color,
++        // or if the OS has permuted this VA's translation inside an enclave
++        // region (mapping rigidity — see TeeCam.bsv).
++        // M-mode bypass is handled inside teeCamCheck (CsrFile checks prv_reg)
++        if (!isValid(cause) && !isMMIO) begin
++            if (!inIfc.teeCamCheck(paddr, getAddr(x.vaddr), x.teeCamColor)) begin
++                case(x.mem_func)
++                    Ld, Lr: cause = Valid(Exception(excLoadAccessFault));
++                    default: cause = Valid(Exception(excStoreAccessFault));
++                endcase
++            end
++        end
++
+         // update ROB (access at commit and non-mmio st done can only be true
+         // when there is no exceptio)
+         Bool isLrScAmo = (case(x.mem_func)
+diff --git a/src_Core/RISCY_OOO/procs/RV64G_OOO/RenameStage.bsv b/src_Core/RISCY_OOO/procs/RV64G_OOO/RenameStage.bsv
+index 093f355..5e50c38 100644
+--- a/src_Core/RISCY_OOO/procs/RV64G_OOO/RenameStage.bsv
++++ b/src_Core/RISCY_OOO/procs/RV64G_OOO/RenameStage.bsv
+@@ -228,6 +228,7 @@ module mkRenameStage#(RenameInput inIfc)(RenameStage);
+     rule doRenaming_wrongPath(
+         !epochManager.checkEpoch[0].check(fetchStage.pipelines[0].first.main_epoch) // first wrong path, so at least kill one
+     );
++        $display("%0d: [TEE] doRenaming_wrongPath: inst epoch=%d pc=%h", cur_cycle, fetchStage.pipelines[0].first.main_epoch, fetchStage.pipelines[0].first.pc);
+         // we stop when we see a correct path inst
+         Bool stop = False;
+         for(Integer i = 0; i < valueof(SupSize); i = i+1) begin
+diff --git a/src_Core/RISCY_OOO/procs/lib/BrPred.bsv b/src_Core/RISCY_OOO/procs/lib/BrPred.bsv
+index 76f1b8e..af28fcb 100644
+--- a/src_Core/RISCY_OOO/procs/lib/BrPred.bsv
++++ b/src_Core/RISCY_OOO/procs/lib/BrPred.bsv
+@@ -56,7 +56,7 @@ function Maybe#(CapMem) decodeBrPred( CapMem pc, DecodedInst dInst, Bool histTak
+     end else begin
+       nextPc = tagged Valid pcPlusN;
+     end
+-  end else if( dInst.iType == Jr || dInst.iType == CCall || dInst.iType == CJALR ) begin
++  end else if( dInst.iType == Jr || dInst.iType == CCall || dInst.iType == CJALR || dInst.iType == TExit ) begin
+     // target is unknown until RegFetch
+     nextPc = tagged Invalid;
+   end else begin
+diff --git a/src_Core/RISCY_OOO/procs/lib/CSRs.bsvi b/src_Core/RISCY_OOO/procs/lib/CSRs.bsvi
+index 28d0cab..62ec4c2 100644
+--- a/src_Core/RISCY_OOO/procs/lib/CSRs.bsvi
++++ b/src_Core/RISCY_OOO/procs/lib/CSRs.bsvi
+@@ -102,6 +102,18 @@
+ `CSR(MHPMCOUNTER30,   12'hb1e)
+ `CSR(MHPMCOUNTER31,   12'hb1f)
+ 
++`CSR(TEE_CAM_IDX,   12'h393)
++`CSR(TEE_CAM_BASE,  12'h394)
++`CSR(TEE_CAM_TOP,   12'h395)
++`CSR(TEE_CAM_COLOR, 12'h396)
++`CSR(TEE_ACTIVE_COLOR, 12'h397)
++`CSR(TEE_CAM_PVT,     12'h398)
++`CSR(TEE_CAM_PVT_SZ,  12'h399)
++`CSR(TEE_ID_WIDTH,    12'h39a)
++`CSR(TEE_CAM_VBASE,   12'h39b)  // enclave virtual base; arms mapping rigidity
++`CSR(TEE_ID_WIDTH_U,  12'hcc1)  // U-mode read-only alias of TEE_ID_WIDTH
++                                // (custom U-RO; NOT 0xc20=vector `vl`, NOT 0xcc0=TRNG)
++
+ `CSR(MCOUNTERINHIBIT,     12'h320) // Machine Counter-Inhibit
+ 
+ `CSR(MHPMEVENT3,    12'h323)
+diff --git a/src_Core/RISCY_OOO/procs/lib/Decode.bsv b/src_Core/RISCY_OOO/procs/lib/Decode.bsv
+index e2eefe4..3ca4874 100644
+--- a/src_Core/RISCY_OOO/procs/lib/Decode.bsv
++++ b/src_Core/RISCY_OOO/procs/lib/Decode.bsv
+@@ -1082,6 +1082,25 @@ function DecodeResult decode(Instruction inst, Bool cap_mode);
+                                     regs.src1 = Valid(tagged Gpr rs1);
+                                     regs.src2 = Valid(tagged Gpr rs2);
+                                 end
++                                rd_cap_TExit: begin
++                                    legalInst = True;
++                                    dInst.capChecks.src1_tag = True;
++                                    dInst.capChecks.src1_unsealed_or_sentry = True;
++                                    dInst.capChecks.src1_permit_x = True;
++
++                                    dInst.capChecks.check_enable = True;
++                                    dInst.capChecks.check_authority_src = Src1;
++                                    dInst.capChecks.check_low_src = Src1Addr;
++                                    dInst.capChecks.check_high_src = Src1AddrPlus2;
++                                    dInst.capChecks.check_inclusive = True;
++
++                                    dInst.iType = TExit;
++                                    dInst.capFunc = CapModify (Unseal (Src1));
++                                    dInst.execFunc = tagged Br AT;
++                                    regs.dst = Invalid;
++                                    regs.src1 = Valid(tagged Gpr rs1);
++                                    regs.src2 = Invalid;
++                                end
+                             endcase
+                         end
+                         f7_cap_CUnseal: begin
+diff --git a/src_Core/RISCY_OOO/procs/lib/EpochManager.bsv b/src_Core/RISCY_OOO/procs/lib/EpochManager.bsv
+index f91dec7..d378d69 100644
+--- a/src_Core/RISCY_OOO/procs/lib/EpochManager.bsv
++++ b/src_Core/RISCY_OOO/procs/lib/EpochManager.bsv
+@@ -116,6 +116,7 @@ module mkEpochManager(EpochManager);
+         return curr_epoch;
+     endmethod
+     method Action incrementEpoch if(prev_checked_epoch != next_epoch);
++        $display("[TEE] epochManager.incrementEpoch: %d -> %d", curr_epoch, next_epoch);
+         curr_epoch <= next_epoch;
+     endmethod
+ 
+diff --git a/src_Core/RISCY_OOO/procs/lib/Exec.bsv b/src_Core/RISCY_OOO/procs/lib/Exec.bsv
+index abf54d8..af76240 100644
+--- a/src_Core/RISCY_OOO/procs/lib/Exec.bsv
++++ b/src_Core/RISCY_OOO/procs/lib/Exec.bsv
+@@ -247,7 +247,7 @@ function CapPipe clearTagIf(CapPipe a, Bool cond);
+ endfunction
+ 
+ (* noinline *)
+-function CapPipe capModify(CapPipe a, CapPipe b, CapModifyFunc func, Bit# (21) ccpt );
++function CapPipe capModify(CapPipe a, CapPipe b, CapModifyFunc func, Bit# (21) ccpt, Bit#(5) teePvtShift, Bit#(2) prv );
+  let a_kind = getColorAwareKind(a,ccpt);
+     let b_kind = getColorAwareKind(b,ccpt);
+     let a_mut = setValidCap(a, isValidCap(a) && isUnsealedOrColored(a, ccpt));
+@@ -298,12 +298,61 @@ function CapPipe capModify(CapPipe a, CapPipe b, CapModifyFunc func, Bit# (21) c
+             tagged CSeal                  :
+                 (sealPassthrough ? a :
+                      clearTagIf(setKind(a_mut, SEALED_WITH_TYPE (truncate(getAddr(b)))), sealIllegal));
+-            tagged Unseal .src            :
+-                clearTagIf(setHardPerms(setKind(((src == Src1) ? a:b), UNSEALED), new_hard_perms), (src == Src1) && unsealIllegal);
++            tagged Unseal .src            : begin
++                // TEE: if the cap has a nonzero tee_id (top id_width bits, where
++                // id_width comes from CSR 0x39A → pvt_shift = 21 - id_width),
++                // it's an enclave capability — cinvoke MUST preserve the seal
++                // to keep the CAM color/otype intact. Only reserved otypes
++                // (0x1FFFFC..0x1FFFFF) and application caps (tee_id==0) are
++                // eligible to be unsealed here.
++                let unsealTarget = (src == Src1) ? a : b;
++                Bit#(21) unsealOtype = truncate(getCCType(unsealTarget));
++                Bit#(7) unsealTeeId = truncate(unsealOtype >> teePvtShift);
++                Bool unsealReserved = (unsealOtype[20:2] == 19'h7FFFF);
++                Bool isTee = !unsealReserved && (unsealTeeId != 0);
++                if (isTee)
++                    clearTagIf(unsealTarget, (src == Src1) && unsealIllegal);
++                else
++                    clearTagIf(setHardPerms(setKind(unsealTarget, UNSEALED), new_hard_perms), (src == Src1) && unsealIllegal);
++            end
+             tagged AndPerm                :
+                 setPerms(a_mut, pack(getPerms(a)) & truncate(getAddr(b)));
+-            tagged CCSetType   :
+-                setCCType(a_mut, truncate(getAddr(b))); 
++            tagged CCSetType   : begin
++                /* Prevent non-M-mode code from forging a DIFFERENT enclave's
++                 * TEE color, while permitting an enclave to re-type its own
++                 * capabilities within its own tee_id (the pvt_idx changes the
++                 * temporal-safety layer relies on).
++                 *
++                 * The TEE CAM's spatial isolation assumes only M-mode can
++                 * originate a given tee_id. So from S/U-mode we clear the tag
++                 * only when the requested otype's tee_id DIFFERS from the tee_id
++                 * the source cap already carries: that is the forgery case
++                 * (claiming a new/other enclave). Changing only the pvt_idx
++                 * within the same tee_id keeps the tag, so the enclave's own
++                 * allocator can stamp temporal slots on caps it already holds.
++                 *
++                 * The source tee_id is only meaningful when the source is
++                 * itself a TEE-colored cap; an unsealed/reserved source is
++                 * treated as tee_id 0, so promoting a plain cap into any
++                 * enclave color remains forgery and is still tag-cleared. */
++                Bit#(21) newOtype  = truncate(getAddr(b));
++                Bit#(7)  newTeeId  = truncate(newOtype >> teePvtShift);
++                Bool     newReserved = (newOtype[20:2] == 19'h7FFFF);
++
++                Bit#(21) oldOtype  = truncate(getCCType(a));
++                Bool     oldReserved = (oldOtype[20:2] == 19'h7FFFF);
++                /* effective source tee_id: 0 unless the source is TEE-colored */
++                Bit#(7)  oldTeeId  = oldReserved ? 0 : truncate(oldOtype >> teePvtShift);
++
++                Bool     nonMachine = (prv != prvM);
++                /* Forgery = installing a non-zero tee_id that the source does
++                 * not already hold. Same-tee_id (pvt_idx-only) changes and
++                 * setting reserved otypes are permitted. */
++                Bool     forgesTee = !newReserved && (newTeeId != 0)
++                                     && (newTeeId != oldTeeId);
++                CapPipe  ccSetTypeRes = setCCType(a_mut, newOtype);
++                clearTagIf(ccSetTypeRes, forgesTee && nonMachine);
++            end
+             tagged SetFlags               : 
+                 setFlags(a_mut, truncate(getAddr(b)));
+             tagged FromPtr                :
+@@ -363,12 +412,12 @@ function Data capInspect(CapPipe a, CapPipe b, CapInspectFunc func, Bit# (21) cc
+     return res;
+ endfunction
+ 
+-function CapPipe capALU(CapPipe a, CapPipe b, CapFunc func, Bit# (21) ccpt);
++function CapPipe capALU(CapPipe a, CapPipe b, CapFunc func, Bit# (21) ccpt, Bit#(5) teePvtShift, Bit#(2) prv);
+     CapPipe res = (case (func) matches
+         tagged CapInspect .x:
+             nullWithAddr(capInspect(a,b,func.CapInspect,ccpt));
+         default:
+-            capModify(a,b,func.CapModify,ccpt);
++            capModify(a,b,func.CapModify,ccpt,teePvtShift,prv);
+     endcase);
+     return res;
+ endfunction
+@@ -390,7 +439,7 @@ function Bool aluBr(Data a, Data b, BrFunc brFunc);
+ endfunction
+ 
+ (* noinline *)
+-function CapPipe brAddrCalc(CapPipe pc, CapPipe val, IType iType, Data imm, Bool taken, Bit #(32) orig_inst, Bool cap);
++function CapPipe brAddrCalc(CapPipe pc, CapPipe val, IType iType, Data imm, Bool taken, Bit #(32) orig_inst, Bool cap, Bit#(5) teePvtShift);
+     CapPipe pcPlusN = addPc(pc, ((orig_inst [1:0] == 2'b11) ? 4 : 2));
+ 
+     //if (!cap) val = setOffset(pc, getAddr(val)).value;
+@@ -400,7 +449,7 @@ function CapPipe brAddrCalc(CapPipe pc, CapPipe val, IType iType, Data imm, Bool
+     CapPipe nextPc = pc;
+     Data offset = imm;
+     Bool doInc = True;
+-    if (iType==Jr || iType==CCall || iType ==CJALR) begin
++    if (iType==Jr || iType==CCall || iType ==CJALR || iType==TExit) begin
+         if (cap) nextPc = val;
+         else begin
+           offset = getAddr(val) + imm;
+@@ -412,10 +461,21 @@ function CapPipe brAddrCalc(CapPipe pc, CapPipe val, IType iType, Data imm, Bool
+     else targetAddr = setAddr(nextPc, offset).value;
+     // jumpTarget.address[0] = 1'b0;
+     targetAddr = setAddrUnsafe(targetAddr, {truncateLSB(getAddr(targetAddr)), 1'b0});
+-    targetAddr = setKind(targetAddr, UNSEALED); // It is checked elsewhere that we have an unsealed cap already, or sentry if permitted
++    // TEE: preserve otype on targets inside enclave so PCC carries the color.
++    // otype layout: (tee_id << pvt_shift) | pvt_idx (pvt_shift from CSR 0x39A).
++    // TEE cap iff tee_id != 0 AND not a reserved otype (0x1FFFFC..0x1FFFFF).
++    Bit#(21) targetOtype = truncate(getCCType(targetAddr));
++    Bool targetReserved = (targetOtype[20:2] == 19'h7FFFF);
++    Bit#(7) targetTeeId = truncate(targetOtype >> teePvtShift);
++    Bool isTeeTarget = !targetReserved && (targetTeeId != 0);
++    // TEE texit: always unseal (jump back to user code)
++    if (iType == TExit)
++        targetAddr = setKind(targetAddr, UNSEALED);
++    else if (!isTeeTarget)
++        targetAddr = setKind(targetAddr, UNSEALED);
+ 
+     return (case (iType)
+-            J, CJAL, Jr, CCall, CJALR: targetAddr;
++            J, CJAL, Jr, CCall, CJALR, TExit: targetAddr;
+             Br      : (taken ? targetAddr : pcPlusN);
+             default : pcPlusN;
+         endcase);
+@@ -438,12 +498,12 @@ function ControlFlow getControlFlow(DecodedInst dInst, Data rVal1, Data rVal2, A
+ endfunction
+ */
+ (* noinline *)
+-function ExecResult basicExec(DecodedInst dInst, CapPipe rVal1, CapPipe rVal2, CapPipe pcc, CapPipe ppc, Bit #(32) orig_inst, Bit# (21) ccpt);
++function ExecResult basicExec(DecodedInst dInst, CapPipe rVal1, CapPipe rVal2, CapPipe pcc, CapPipe ppc, Bit #(32) orig_inst, Bit# (21) ccpt, Bit#(5) teePvtShift, Bit#(2) prv);
+     // just data, addr, and control flow
+     CapPipe data = nullCap;
+     CapPipe addr = nullCap;
+ 
+-    Bool newPcc = dInst.iType == CJALR || dInst.iType == CCall;
++    Bool newPcc = dInst.iType == CJALR || dInst.iType == CCall || dInst.iType == TExit;
+     ControlFlow cf = ControlFlow{pc: pcc, nextPc: nullCap, taken: False, newPcc: newPcc, mispredict: False};
+ 
+     Maybe#(CapPipe) capImm = isValid(getDInstImm(dInst)) ? Valid (nullWithAddr(getDInstImm(dInst).Valid)) : Invalid;
+@@ -452,13 +512,13 @@ function ExecResult basicExec(DecodedInst dInst, CapPipe rVal1, CapPipe rVal2, C
+     AluFunc alu_f = dInst.execFunc matches tagged Alu .alu_f ? alu_f : Add;
+     Data alu_result = alu(getAddr(rVal1), getAddr(aluVal2), alu_f);
+ 
+-    CapPipe cap_alu_result = capALU(rVal1, aluVal2, dInst.capFunc,ccpt);
++    CapPipe cap_alu_result = capALU(rVal1, aluVal2, dInst.capFunc,ccpt,teePvtShift,prv);
+     CapPipe link_pcc = addPc(pcc, ((orig_inst [1:0] == 2'b11) ? 4 : 2));
+ 
+     // Default branch function is not taken
+     BrFunc br_f = dInst.execFunc matches tagged Br .br_f ? br_f : NT;
+     cf.taken = aluBr(getAddr(rVal1), getAddr(rVal2), br_f);
+-    cf.nextPc = brAddrCalc(pcc, rVal1, dInst.iType, fromMaybe(0,getDInstImm(dInst)), cf.taken, orig_inst, newPcc);
++    cf.nextPc = brAddrCalc(pcc, rVal1, dInst.iType, fromMaybe(0,getDInstImm(dInst)), cf.taken, orig_inst, newPcc, teePvtShift);
+ 
+     Maybe#(CSR_XCapCause) capException = capChecksExec(rVal1, aluVal2, nullCap, dInst.capChecks, dInst.imm.Valid, ccpt);
+     if (dInst.execFunc matches tagged Br .unused) begin
+@@ -469,18 +529,36 @@ function ExecResult basicExec(DecodedInst dInst, CapPipe rVal1, CapPipe rVal2, C
+                                                          nullCap, 0, 0, // These three are only used in the memory pipe
+                                                          dInst.capChecks,ccpt);
+ 
+-    cf.nextPc = setKind(cf.nextPc, UNSEALED);
++    // TEE: preserve otype on nextPc if it carries a TEE color.
++    // otype layout: (tee_id << pvt_shift) | pvt_idx. TEE cap iff tee_id != 0.
++    // texit always unseals (returns to non-enclave code).
++    Bit#(21) nextPcOtype = truncate(getCCType(cf.nextPc));
++    Bool nextPcReserved = (nextPcOtype[20:2] == 19'h7FFFF);
++    Bit#(7) nextPcTeeId = truncate(nextPcOtype >> teePvtShift);
++    Bool isTeeNextPc = !nextPcReserved && (nextPcTeeId != 0);
++    if (dInst.iType == TExit)
++        cf.nextPc = setKind(cf.nextPc, UNSEALED);
++    else if (!isTeeNextPc)
++        cf.nextPc = setKind(cf.nextPc, UNSEALED);
+     cf.mispredict = cf.nextPc != ppc;
+ 
++    // TEE: link register for CJAL/CJALR must preserve color inside enclave
++    Bit#(21) linkOtype = truncate(getCCType(link_pcc));
++    Bool linkReserved = (linkOtype[20:2] == 19'h7FFFF);
++    Bit#(7) linkTeeId = truncate(linkOtype >> teePvtShift);
++    Bool linkIsTee = !linkReserved && (linkTeeId != 0);
++    CapPipe tee_link_pcc = linkIsTee ? link_pcc : setKind(link_pcc, SENTRY);
++
+     data = (case (dInst.iType)
+             St          : rVal2;
+             Sc          : rVal2;
+             Amo         : rVal2;
+             J           : nullWithAddr(getAddr(link_pcc));
+-            CJAL        : setKind(link_pcc, SENTRY);
++            CJAL        : tee_link_pcc;
+             CCall       : cap_alu_result;
+-            CJALR       : setKind(link_pcc, SENTRY);
++            CJALR       : tee_link_pcc;
+             Jr          : nullWithAddr(getAddr(link_pcc));
++            TExit       : nullCap; // no result (no link register)
+             Auipc       : nullWithAddr(getAddr(pcc) + getDInstImm(dInst).Valid);
+             Auipcc      : incOffset(pcc, getDInstImm(dInst).Valid).value; // could be computed with alu
+             Csr         : rVal1;
+@@ -575,7 +653,10 @@ function Maybe#(Trap) checkForException(
+                       || (csr == pack(csrAddrFCSR))
+                       || (csr == pack(csrAddrCYCLE) && !writes_csr)
+                       || (csr == pack(csrAddrTIME) && !writes_csr)
+-                      || (csr == pack(csrAddrINSTRET) && !writes_csr);
++                      || (csr == pack(csrAddrINSTRET) && !writes_csr)
++                      // TEE_ID_WIDTH_U (0xCC1): U-mode RO alias of the TEE
++                      // id_width; readable without ASR, like time/cycle.
++                      || (csr == pack(csrAddrTEE_ID_WIDTH_U) && !writes_csr);
+         Bool unimplemented = (csr == pack(csrAddrNone));    // Added by Bluespec
+         if (write_deny || !csr_has_priv || unimplemented) begin
+             exception = Valid (Exception (excIllegalInst));
+diff --git a/src_Core/RISCY_OOO/procs/lib/ProcTypes.bsv b/src_Core/RISCY_OOO/procs/lib/ProcTypes.bsv
+index bb71e93..59d1b64 100644
+--- a/src_Core/RISCY_OOO/procs/lib/ProcTypes.bsv
++++ b/src_Core/RISCY_OOO/procs/lib/ProcTypes.bsv
+@@ -284,6 +284,7 @@ typedef enum {
+     Ld, St, Lr, Sc,
+     J, Jr, Br,
+     CCall, CJAL, CJALR, Cap,
++    TExit,
+     Auipc,
+     Auipcc,
+     Fpu,
+diff --git a/src_Core/RISCY_OOO/procs/lib/TeeCam.bsv b/src_Core/RISCY_OOO/procs/lib/TeeCam.bsv
+new file mode 100644
+index 0000000..b3d90d7
+--- /dev/null
++++ b/src_Core/RISCY_OOO/procs/lib/TeeCam.bsv
+@@ -0,0 +1,598 @@
++// TEE CAM (Content Addressable Memory) for colored-toooba
++//
++// 64-entry fully-associative structure checked on every memory access
++// after address translation.  Uses NAPOT (Naturally Aligned Power-Of-Two)
++// encoding: each entry stores {base_page, log2_pages, color, valid, active}.
++//
++// Mapping rigidity (offset check):
++//   Region ownership alone does not establish the integrity of the
++//   virtual-to-physical mapping. A hue check on the post-translation PA stops
++//   the OS redirecting an enclave to *another* hue's memory, but it does not
++//   stop it permuting the mapping *inside* the enclave's own region: the PA
++//   still belongs to the hue, the capability still carries the hue, and CHERI
++//   bounds are checked on the (unchanged) virtual address. The OS could thus
++//   alias two enclave objects at the same page offset, or substitute one
++//   enclave code page for another.
++//   To close this, an entry may additionally be `vaBound`, which requires
++//     PA = region_base + (VA - enclave_virtual_base)
++//   on every access. Both bases are naturally aligned to the region size (the
++//   HMM rejects creation otherwise), so subtracting either base is pure
++//   masking and the invariant reduces to: the low log2_pages bits of the
++//   virtual and physical page numbers must agree. That costs no stored
++//   address and one masked compare — see offsetMatch below.
++//
++// NAPOT encoding stores the base page number plus a size exponent instead of
++// base+top. This replaces two 52-bit comparators with a single masked equality
++// check per entry: (access_page & mask) == entry.basePage.
++//
++// Storage per entry: base + precomputed mask (TeeCamPaBits-12 bits each) +
++// 27-bit PVT VPN + 15-bit PVT size + colour/flags; the
++// mask is derived once at CSR-write time so the per-access match is a masked
++// XOR/OR-reduce with NO variable shifter in the fetch or load/store path.
++//
++// Constraint: regions must be power-of-2 page count, naturally aligned.
++// This is always satisfied since TEE slots are fixed power-of-2 size.
++//
++// Access control:
++//   - valid=1, active=1, color matches, offset rigid → ALLOW (enclave running)
++//   - valid=1, active=1, color mismatch → DENY
++//   - valid=1, active=1, color matches, offset mismatch → DENY (remapped)
++//   - valid=1, active=0 → DENY all (memory locked between create/cinvoke or after return)
++//   - no entry hit, non-TEE color → ALLOW (normal memory)
++//   - no entry hit, TEE color → DENY (confinement: a hue-carrying capability
++//     may not reach memory outside every protected region)
++//
++// Lifecycle:
++//   BBL create:  programs entry via CSR {base, top, color, valid=1, active=0}
++//   cinvoke:     activateColor(otype) → sets active=1
++//   domain exit: deactivateColor(color) → sets active=0
++//   BBL destroy: clears valid=0
++//
++// CSR interface (M-mode only unless noted):
++//   0x393  TEE_CAM_IDX    — selects which entry to read/write
++//   0x394  TEE_CAM_BASE   — base PA of selected entry (full byte address).
++//                           Writing it DISARMS the offset check (see 0x39B),
++//                           so every re-program starts from a known state.
++//   0x395  TEE_CAM_TOP    — top PA (exclusive) of selected entry (full byte address)
++//   0x396  TEE_CAM_COLOR  — [17] active, [16] valid, [15:0] color
++//   0x39B  TEE_CAM_VBASE  — enclave VIRTUAL base address of the selected
++//                           entry; arms the mapping-rigidity check. Write 0 to
++//                           disarm (used for PA-only regions such as the HMM's
++//                           own self-lock entry, which has no virtual base).
++//                           Write base/top BEFORE this, as the alignment test
++//                           needs the region size (mask).
++//   0x398  TEE_CAM_PVT    — PVT bitmap base VA (0 = disabled for this entry).
++//                           This is a user VIRTUAL address: the memory subsystem
++//                           runs it through the ObjId TLB / page-table walk, the
++//                           same as any data access. BBL writes the enclave VA
++//                           here (not a PA).
++//   0x399  TEE_CAM_PVT_SZ — PVT bitmap size (number of temporal otypes = bits)
++//   0x39A  TEE_ID_WIDTH   — SOFTWARE-VISIBLE tee_id width; see note below
++//   0xCC1  TEE_ID_WIDTH_U — U-mode read-only alias of 0x39A (custom U-RO space;
++//                           NOT 0xC20 = vector `vl` CSR, NOT 0xCC0 = TRNG)
++//
++// Temporal safety (PVT):
++//   Otype encoding: otype = (tee_id << pvt_shift) | pvt_idx
++//     where pvt_shift = 21 - id_width, and id_width is set by CSR 0x39A.
++//   Valid id_width values: 0..6 (BBL M-mode-writable). Width 7 is rejected.
++//   Default id_width = 6 → shift=15, tee_id ∈ [1,63], pvt_idx ∈ [0, 0x7FFF].
++//   Precomputed on writeIdWidth so the hot lookupPvt path has no arithmetic.
++//   Application otypes have tee_id == 0 (guaranteed non-TEE).
++//     - pvt_idx == 0 → plain TEE cap, no temporal check
++//     - pvt_idx  > 0 → temporal allocation; bit (pvt_idx-1) of PVT bitmap
++//   Bit convention: 0 = live, 1 = revoked (use-after-free → deny).
++//   Memory subsystem calls lookupPvt(otype) to obtain (pvtByteAddr, pvtBitInByte),
++//   fetches the byte, and denies access if the corresponding bit is set.
++//
++// Note: CSR writes accept base+top byte addresses. Hardware computes log2_pages
++// from (top - base) on write. CSR reads reconstruct top from base + size.
++
++`include "ProcConfig.bsv"
++import Vector::*;
++import ConfigReg::*;
++import Types::*;
++import ProcTypes::*;
++
++typedef 64 TeeCamEntries;
++typedef TLog#(TeeCamEntries) TeeCamIdxBits;
++typedef Bit#(TeeCamIdxBits) TeeCamIdx;
++
++typedef 7 TeeCamColorBits;
++typedef Bit#(TeeCamColorBits) TeeCamColor;
++
++typedef 12 PageOffsetBits;
++
++// Physical address width the CAM compares on. Every bit here costs two
++// flip-flops per entry (base + mask) plus compare logic in BOTH access-path
++// folds, so size it to the platform rather than to the 64-bit Addr type:
++//   34 = 16 GiB of physical space, ample for the VCU118/GFE (DRAM at
++//        0x8000_0000, 4 GiB) and the default for the FPGA build;
++//   56 = the Sv39 maximum (44-bit PPN, matching TlbTypes::PpnSz) for an
++//        ASIC-general configuration: -D TEE_CAM_PA_BITS=56.
++// A physical address with any bit set above this width can never be in a
++// region: doCheckAccess treats it as no-hit (so a hue-carrying access to it
++// is still confined/denied), which keeps the truncation fail-safe.
++`ifdef TEE_CAM_PA_BITS
++typedef `TEE_CAM_PA_BITS TeeCamPaBits;
++`else
++typedef 34 TeeCamPaBits;
++`endif
++typedef TSub#(TeeCamPaBits, PageOffsetBits) PageNumBits;
++typedef Bit#(PageNumBits) PageNum;
++
++// Largest enclave region, in log2(pages). The kernel caps enclaves at 64 MiB
++// (2^14 pages), so the in-region page index -- the only thing the mapping-
++// rigidity check compares -- never exceeds this many bits. Limiting the
++// compare to these bits shrinks every entry's offset tree in both access-path
++// folds and cuts the VA fan-out into them from PageNumBits to this width.
++// Fail-safe: a larger region (writeTop warns) gets a coarser rigidity check,
++// never a wrong allow. Override: -D TEE_CAM_MAX_LOG2PAGES=n.
++`ifdef TEE_CAM_MAX_LOG2PAGES
++typedef `TEE_CAM_MAX_LOG2PAGES TeeCamMaxLog2Pages;
++`else
++typedef 14 TeeCamMaxLog2Pages;
++`endif
++
++// PVT bitmap base: a user virtual address, so Sv39's 39 bits suffice
++// (canonical user VAs have all upper bits clear), and the HMM always places
++// the bitmap on a page boundary (user_entry_va + size - 4096), so only the
++// 27-bit virtual page number is stored; the 12 zero bits are appended on use.
++typedef 39 PvtVaBits;
++typedef TSub#(PvtVaBits, PageOffsetBits) PvtVpnBits;   // 27
++typedef Bit#(PvtVpnBits) PvtVpn;
++
++// PVT slot count: the bitmap is a fixed 4 KiB (PVT_BITMAP_SIZE in the HMM),
++// i.e. at most 32768 slots, so 15 bits; writes saturate.
++typedef 15 PvtSzBits;
++typedef Bit#(PvtSzBits) PvtSz;
++
++// Full 21-bit otype encoding (hardware-fixed layout):
++//   otype = (tee_id << 15) | pvt_idx
++//   tee_id ∈ bits[20:15]  (6 bits)
++//   pvt_idx ∈ bits[14:0]  (15 bits)
++// pvt_idx == 0 → plain TEE cap (no temporal check).
++// pvt_idx  > 0 → temporal allocation; check PVT bitmap bit (pvt_idx-1).
++typedef 21 TeeOtypeBits;
++typedef Bit#(TeeOtypeBits) TeeOtype;
++typedef 15 TeePvtIdxBits;
++typedef Bit#(TeePvtIdxBits) TeePvtIdx;
++
++typedef struct {
++    PageNum     basePage;   // base PA >> 12 (TeeCamPaBits - 12 bits)
++    PageNum     mask;       // NAPOT mask = ones << log2(pages), PRECOMPUTED at
++                            // CSR write time so the per-access match is a masked
++                            // XOR with no shifter in the path (same width)
++    TeeCamColor color;      // 7 bits
++    Bool        valid;      // 1 bit
++    Bool        active;     // 1 bit
++    Bool        vaBound;    // 1 bit: enforce mapping rigidity on this region
++    Bool        vaBad;      // 1 bit: armed but virtual base was misaligned →
++                            // deny every non-M-mode access (fail closed)
++    PvtVpn      pvtBase;    // VPN of PVT bitmap (0 = disabled) (27 bits) —
++                            // translated via ObjId TLB, not a raw PA
++    PvtSz       pvtSz;      // # of temporal otypes = bits in bitmap (<= 32768)
++} TeeCamEntry deriving (Bits, Eq, FShow);
++// Total: 52 + 6 + 7 + 1 + 1 + 1 + 1 + 64 + 21 = 154 bits per entry
++// (the mapping-rigidity check adds 2 bits of state per entry and stores no
++//  address: the comparison needs only the low log2Pages bits of the VA, which
++//  arrive with the access.)
++
++// Result of a PVT metadata lookup for a given cap otype.
++// If needCheck is False, the CAM has no PVT configured for this otype
++// (either not a TEE otype, plain TEE otype, or PVT disabled) — allow.
++// If needCheck is True, the memory subsystem must read one byte at
++// pvtByteAddr and test bit pvtBitInByte; a set bit means REVOKED (deny).
++typedef struct {
++    Bool     needCheck;
++    Bool     denyNoEntry;   // True → matched otype but out-of-range pvt_idx (deny outright)
++    Addr     pvtByteAddr;
++    Bit#(3)  pvtBitInByte;
++} TeePvtLookup deriving (Bits, Eq, FShow);
++
++interface TeeCam;
++    // vaddr is the pre-translation virtual address of the same access; it is
++    // used only by the mapping-rigidity check on vaBound entries.
++    method Bool checkAccess(Addr paddr, Addr vaddr, TeeCamColor accessColor);
++    method Bool checkAccessFetch(Addr paddr, Addr vaddr, TeeCamColor accessColor);
++    method Action activateColor(TeeCamColor color);
++    method Action deactivateColor(TeeCamColor color);
++
++    // PVT lookup: given a full 21-bit otype, return where in memory
++    // the PVT bit lives (memory subsystem does the fetch).
++    method TeePvtLookup lookupPvt(TeeOtype otype);
++
++    method Action writeIdx(Data val);
++    method Action writeBase(Data val);
++    method Action writeTop(Data val);
++    method Action writeColor(Data val);
++    method Action writeVBase(Data val);
++    method Action writePvt(Data val);
++    method Action writePvtSz(Data val);
++    method Action writeIdWidth(Data val);
++
++    method Data readIdx;
++    method Data readBase;
++    method Data readTop;
++    method Data readColor;
++    method Data readVBase;
++    method Data readPvt;
++    method Data readPvtSz;
++    method Data readIdWidth;
++
++    // Precomputed values for the hot fetch/mem/commit paths.
++    // These are direct reg reads (one comb path each) — do NOT go through
++    // the general csrf.rd port. Reading them from FetchStage every cycle
++    // does not create the scheduling contention that a full csrf.rd would.
++    method Bit#(5)        teeIdShift;   // = 21 - id_width  (pvt_shift)
++    method TeeCamColor    teeIdMax;     // = (1<<id_width) - 1
++    method Bit#(21)       teePvtMask;   // = (1<<pvt_shift) - 1
++endinterface
++
++(* synthesize *)
++(* conflict_free = "activateColor, deactivateColor" *)
++(* conflict_free = "activateColor, writeBase" *)
++(* conflict_free = "activateColor, writeTop" *)
++(* conflict_free = "activateColor, writeColor" *)
++(* conflict_free = "activateColor, writeVBase" *)
++(* conflict_free = "activateColor, writePvt" *)
++(* conflict_free = "activateColor, writePvtSz" *)
++(* conflict_free = "deactivateColor, writeBase" *)
++(* conflict_free = "deactivateColor, writeTop" *)
++(* conflict_free = "deactivateColor, writeColor" *)
++(* conflict_free = "deactivateColor, writeVBase" *)
++(* conflict_free = "deactivateColor, writePvt" *)
++(* conflict_free = "deactivateColor, writePvtSz" *)
++// CSR writes are strictly sequential in software (one csrw per cycle),
++// so these method pairs never fire concurrently. Declare conflict_free to
++// suppress G0036 method-scheduling warnings that would otherwise arise
++// because they all write into entries[idx_reg].
++(* conflict_free = "writeBase, writeTop" *)
++(* conflict_free = "writeBase, writeColor" *)
++(* conflict_free = "writeBase, writeVBase" *)
++(* conflict_free = "writeBase, writePvt" *)
++(* conflict_free = "writeBase, writePvtSz" *)
++(* conflict_free = "writeTop, writeColor" *)
++(* conflict_free = "writeTop, writeVBase" *)
++(* conflict_free = "writeTop, writePvt" *)
++(* conflict_free = "writeTop, writePvtSz" *)
++(* conflict_free = "writeColor, writeVBase" *)
++(* conflict_free = "writeColor, writePvt" *)
++(* conflict_free = "writeColor, writePvtSz" *)
++(* conflict_free = "writeVBase, writePvt" *)
++(* conflict_free = "writeVBase, writePvtSz" *)
++(* conflict_free = "writePvt, writePvtSz" *)
++module mkTeeCam(TeeCam);
++    Vector#(TeeCamEntries, Reg#(TeeCamEntry)) entries <- replicateM(
++        mkConfigReg(TeeCamEntry {
++            basePage: 0, mask: '1, color: 0, valid: False, active: False,
++            vaBound: False, vaBad: False,
++            pvtBase: 0, pvtSz: 0
++        })
++    );
++
++    Reg#(TeeCamIdx) idx_reg <- mkConfigReg(0);
++
++    // Pending base for two-step base+top CSR write sequence
++    Reg#(Addr) pending_base <- mkConfigReg(0);
++
++    // Configurable width of the tee_id field. Valid: 0..6 (width=7 rejected).
++    // BBL writes CSR 0x39A → writeIdWidth() → updates all three regs below.
++    // pvt_shift and pvt_mask are precomputed to avoid dynamic arithmetic in
++    // the 64-entry lookupPvt fold (which caused BSC stack overflow).
++    Reg#(Bit#(3))  id_width_reg <- mkConfigReg(6);
++    Reg#(Bit#(5))  pvt_shift    <- mkConfigReg(15);       // = 21 - width
++    Reg#(Bit#(21)) pvt_mask     <- mkConfigReg(21'h7FFF); // = (1<<pvt_shift) - 1
++    Reg#(TeeCamColor) tee_id_max_reg <- mkConfigReg(63);  // = (1<<width) - 1
++
++    // Convert byte address to page number
++    function PageNum toPageNum(Addr a);
++        return truncate(a >> valueOf(PageOffsetBits));
++    endfunction
++
++    // True iff the address has no bits set above the CAM's physical width.
++    function Bool paInRange(Addr a);
++        return (a >> valueOf(TeeCamPaBits)) == 0;
++    endfunction
++
++    // NAPOT match: does accessPage fall within this entry's region?
++    // The mask is stored per entry (computed once in writeTop), so this is a
++    // masked equality with no variable shift in the access path. basePage has
++    // zero low bits (natural alignment), so XOR-then-mask is exact.
++    function Bool napotMatch(TeeCamEntry e, PageNum accessPage);
++        return ((accessPage ^ e.basePage) & e.mask) == 0;
++    endfunction
++
++    // Mapping rigidity: PA = region_base + (VA - enclave_virtual_base).
++    // napotMatch has already pinned the high bits of accessPage to basePage,
++    // and both bases are naturally aligned to the region size, so
++    //   accessPage - basePage  == accessPage[log2Pages-1:0]
++    //   virtPage   - vBasePage == virtPage  [log2Pages-1:0]
++    // and the invariant is just an equality of those two offsets. One XOR,
++    // one mask, one OR-reduce; no stored virtual address.
++    //
++    // Being modular, this admits a *congruent* virtual alias (one a whole
++    // region-size away). That is harmless: enclave code reaches memory only
++    // through capabilities bounded to the enclave's own VA window, hue
++    // capabilities cannot be forged by S/U-mode, and a non-enclave access to
++    // the region is denied by the color check regardless of its VA.
++    function Bool offsetMatch(TeeCamEntry e, PageNum accessPage, PageNum virtPage);
++        // ~mask = in-region page index bits; only the low TeeCamMaxLog2Pages of
++        // them can be set for any region the HMM may create, so compare those.
++        Bit#(TeeCamMaxLog2Pages) diff = truncate((accessPage ^ virtPage) & ~e.mask);
++        return diff == 0;
++    endfunction
++
++    // Internal function (not a method — no scheduling implications)
++    // TEE color range is [1, tee_id_max], with tee_id_max precomputed on
++    // writeIdWidth. Width 0 → tee_id_max = 0 → no color qualifies as TEE
++    // (all otypes treated as application caps).
++    function Bool doCheckAccess(Vector#(TeeCamEntries, TeeCamEntry) ents,
++                                TeeCamColor teeIdMax,
++                                Addr paddr, Addr vaddr, TeeCamColor accessColor);
++        PageNum accessPage = toPageNum(paddr);
++        PageNum virtPage   = toPageNum(vaddr);
++        Bool    inRange    = paInRange(paddr);
++        Bool permit = True;
++        Bool hitAny = False;
++        for (Integer i = 0; i < valueOf(TeeCamEntries); i = i + 1) begin
++            let e = ents[i];
++            if (inRange && e.valid && napotMatch(e, accessPage)) begin
++                hitAny = True;
++                if (!e.active || (accessColor != e.color))
++                    permit = False;
++                // Mapping rigidity: deny an access whose translation has been
++                // permuted inside the region (OS-controlled page tables).
++                if (e.vaBound && !offsetMatch(e, accessPage, virtPage))
++                    permit = False;
++                // Armed with a misaligned virtual base: the masking identity
++                // above does not hold, so fail closed rather than run with an
++                // unenforceable invariant. The HMM rejects such a region at
++                // creation; this is the hardware backstop.
++                if (e.vaBad)
++                    permit = False;
++            end
++        end
++        Bool isTeeColor = (accessColor >= 1) && (accessColor <= teeIdMax);
++        Bool confined = (!hitAny && isTeeColor);
++        return !confined && (!hitAny || permit);
++    endfunction
++
++    // Parallel PA access check using NAPOT masked equality
++    // Confinement: TEE-colored accesses to non-CAM memory are denied.
++    // Mapping rigidity: on vaBound entries the VA->PA offset must be identity.
++    method Bool checkAccess(Addr paddr, Addr vaddr, TeeCamColor accessColor);
++        return doCheckAccess(readVReg(entries), tee_id_max_reg, paddr, vaddr, accessColor);
++    endmethod
++
++    // Second port for instruction fetch (same logic, separate method for scheduling)
++    method Bool checkAccessFetch(Addr paddr, Addr vaddr, TeeCamColor accessColor);
++        return doCheckAccess(readVReg(entries), tee_id_max_reg, paddr, vaddr, accessColor);
++    endmethod
++
++    method Action activateColor(TeeCamColor color);
++        for (Integer i = 0; i < valueOf(TeeCamEntries); i = i + 1) begin
++            let e = entries[i];
++            if (e.valid && e.color == color) begin
++                e.active = True;
++                entries[i] <= e;
++            end
++        end
++    endmethod
++
++    method Action deactivateColor(TeeCamColor color);
++        for (Integer i = 0; i < valueOf(TeeCamEntries); i = i + 1) begin
++            let e = entries[i];
++            if (e.valid && e.color == color) begin
++                e.active = False;
++                entries[i] <= e;
++            end
++        end
++    endmethod
++
++    // PVT lookup: parse the otype into (tee_id, pvt_idx), find the matching
++    // CAM entry, and return where the corresponding PVT bit lives in memory.
++    // Uses precomputed pvt_shift / pvt_mask registers so the 64-entry fold
++    // contains no dynamic arithmetic on the width — only reg reads + compare.
++    method TeePvtLookup lookupPvt(TeeOtype otype);
++        // Decomposition via precomputed regs (updated on writeIdWidth):
++        //   pvt_shift = 21 - id_width
++        //   pvt_mask  = (1 << pvt_shift) - 1
++        TeeOtype    pvtIx = otype & pvt_mask;                  // low pvt_shift bits
++        TeeCamColor teeId = truncate(otype >> pvt_shift);      // top id_width bits
++
++        // Precompute bit/byte offsets ONCE (independent of entry):
++        // - bitIdx  is (pvtIx-1) → single 21-bit subtractor
++        // - byteOff and bitOff are pure bit slices (no gates)
++        Bit#(21) bitIdx  = pvtIx - 1;
++        Bit#(18) byteOff = bitIdx[20:3];
++        Bit#(3)  bitOff  = bitIdx[2:0];
++
++        TeePvtLookup res = TeePvtLookup {
++            needCheck: False, denyNoEntry: False,
++            pvtByteAddr: 0, pvtBitInByte: 0
++        };
++        // Select the matching entry's PVT fields with a one-hot AND-OR mux
++        // (the HMM keeps colours unique across valid entries), then do the
++        // arithmetic ONCE. Only 7-bit compares remain inside the 64-way fold.
++        Bool     anyMatch = False;
++        PvtVpn   selBase  = 0;
++        PvtSz    selSz    = 0;
++        for (Integer i = 0; i < valueOf(TeeCamEntries); i = i + 1) begin
++            let e = entries[i];
++            Bool m = e.valid && e.active && e.color == teeId;
++            anyMatch = anyMatch || m;
++            selBase  = selBase | (m ? e.pvtBase : 0);
++            selSz    = selSz   | (m ? e.pvtSz   : 0);
++        end
++        if (pvtIx != 0 && anyMatch && selBase != 0 && selSz != 0) begin
++            Bool inRange = bitIdx < zeroExtend(selSz);
++            res = inRange
++                ? TeePvtLookup {
++                    needCheck: True, denyNoEntry: False,
++                    pvtByteAddr: zeroExtend({selBase, 12'b0}) + zeroExtend(byteOff),
++                    pvtBitInByte: bitOff }
++                : TeePvtLookup {
++                    needCheck: False, denyNoEntry: True,
++                    pvtByteAddr: 0, pvtBitInByte: 0 };
++        end
++        return res;
++    endmethod
++
++    method Action writeIdx(Data val);
++        idx_reg <= truncate(val);
++    endmethod
++
++    // CSR 0x394: store base address (wait for top to compute size).
++    // Programming a region also DISARMS the mapping-rigidity check, so a
++    // reprogrammed (or recycled) entry can never inherit a stale virtual
++    // binding from a previous tenant. The HMM re-arms it via 0x39B.
++    method Action writeBase(Data val);
++        let cur = entries[idx_reg];
++        if (!paInRange(val))
++            $display("[TEE CAM] WARNING: entry %0d base %h exceeds TEE_CAM_PA_BITS=%0d - region will never match",
++                     idx_reg, val, valueOf(TeeCamPaBits));
++        pending_base <= val;
++        cur.basePage = toPageNum(val);
++        cur.vaBound  = False;
++        cur.vaBad    = False;
++        entries[idx_reg] <= cur;
++    endmethod
++
++    // CSR 0x395: store top address, derive the NAPOT mask from (top - base)
++    method Action writeTop(Data val);
++        let cur = entries[idx_reg];
++        PageNum baseP = toPageNum(pending_base);
++        PageNum topP  = toPageNum(val);
++        cur.basePage  = baseP;
++        // size is a power of two (NAPOT); mask = ~(size - 1) = ones << log2(size).
++        // Computed here, once per CSR write, instead of per access.
++        PageNum sizeP = topP - baseP;
++        // Robustness: a region smaller than one page (top within the base
++        // page, or top <= base) would give sizeP == 0 and a mask of all zeros,
++        // i.e. an entry matching every physical page. The HMM never programs
++        // such a region; clamp to one page so a bad write cannot widen the
++        // entry to all of memory.
++        if (sizeP == 0) begin
++            sizeP = 1;
++            $display("[TEE CAM] WARNING: entry %0d region smaller than a page - clamped to one page", idx_reg);
++        end
++        cur.mask      = ~(sizeP - 1);
++        if ((sizeP >> valueOf(TeeCamMaxLog2Pages)) != 0)
++            $display("[TEE CAM] WARNING: entry %0d region of %h pages exceeds TEE_CAM_MAX_LOG2PAGES=%0d - mapping-rigidity check is coarser for it",
++                     idx_reg, sizeP, valueOf(TeeCamMaxLog2Pages));
++        entries[idx_reg] <= cur;
++    endmethod
++
++    method Action writeColor(Data val);
++        let cur = entries[idx_reg];
++        cur.color  = truncate(val[6:0]);
++        cur.valid  = unpack(val[16]);
++        cur.active = unpack(val[17]);
++        entries[idx_reg] <= cur;
++    endmethod
++
++    // CSR 0x39B: enclave virtual base address for the selected entry.
++    // Arms mapping rigidity. Write 0 to disarm (PA-only regions, e.g. the
++    // HMM's own self-lock entry, which is not mapped at any enclave VA).
++    // Requires base/top to have been written already, since the alignment
++    // test is against the region mask.
++    method Action writeVBase(Data val);
++        let cur = entries[idx_reg];
++        if (val == 0) begin
++            cur.vaBound = False;
++            cur.vaBad   = False;
++        end
++        else begin
++            // The offset identity is only valid when the virtual base is
++            // naturally aligned to the region size, exactly as the physical
++            // base is. Record misalignment instead of silently not checking.
++            Bool aligned = ((toPageNum(val) & ~cur.mask) == 0);
++            cur.vaBound = True;
++            cur.vaBad   = !aligned;
++            if (!aligned)
++                $display("[TEE CAM] WARNING: entry %0d virtual base %h is not aligned to its region (page mask %h) - entry will deny all access",
++                         idx_reg, val, cur.mask);
++        end
++        entries[idx_reg] <= cur;
++    endmethod
++
++    // CSR 0x398: PVT bitmap base PA for selected entry
++    method Action writePvt(Data val);
++        let cur = entries[idx_reg];
++        if ((val >> valueOf(PvtVaBits)) != 0)
++            $display("[TEE CAM] WARNING: entry %0d PVT base %h is not a canonical Sv39 user VA - truncated",
++                     idx_reg, val);
++        if (val[11:0] != 0)
++            $display("[TEE CAM] WARNING: entry %0d PVT base %h is not page-aligned - low 12 bits dropped",
++                     idx_reg, val);
++        cur.pvtBase = truncate(val >> valueOf(PageOffsetBits));
++        entries[idx_reg] <= cur;
++    endmethod
++
++    // CSR 0x399: PVT bitmap size (bits in bitmap)
++    method Action writePvtSz(Data val);
++        let cur = entries[idx_reg];
++        // Saturate: the HMM clamps to PVT_MAX_OTYPES (32767) already.
++        cur.pvtSz = ((val >> valueOf(PvtSzBits)) != 0) ? '1 : truncate(val);
++        entries[idx_reg] <= cur;
++    endmethod
++
++    // CSR 0x39A: TEE id-field width in bits, valid range 0..6.
++    // Width 7 is FORBIDDEN. Precomputes pvt_shift/pvt_mask/tee_id_max.
++    method Action writeIdWidth(Data val);
++        Bit#(3) w = truncate(val[2:0]);
++        if (w == 3'b111) w = 6;
++        id_width_reg     <= w;
++        pvt_shift        <= 5'd21 - zeroExtend(w);
++        pvt_mask         <= (21'd1 << (5'd21 - zeroExtend(w))) - 1;
++        tee_id_max_reg   <= truncate((7'd1 << w) - 1);
++    endmethod
++
++    method Data readIdx;
++        return zeroExtend(idx_reg);
++    endmethod
++
++    method Data readBase;
++        return zeroExtend({entries[idx_reg].basePage, 12'b0});
++    endmethod
++
++    method Data readTop;
++        let e = entries[idx_reg];
++        PageNum size = (~e.mask) + 1;   // = 1 << log2(pages)
++        return zeroExtend({e.basePage + size, 12'b0});
++    endmethod
++
++    method Data readColor;
++        let e = entries[idx_reg];
++        Data result = zeroExtend(e.color);
++        result[16] = pack(e.valid);
++        result[17] = pack(e.active);
++        return result;
++    endmethod
++
++    // Mapping-rigidity status of the selected entry:
++    //   [0] vaBound (offset check armed)   [1] vaBad (armed but misaligned)
++    method Data readVBase;
++        let e = entries[idx_reg];
++        Data result = 0;
++        result[0] = pack(e.vaBound);
++        result[1] = pack(e.vaBad);
++        return result;
++    endmethod
++
++    method Data readPvt;
++        return zeroExtend({entries[idx_reg].pvtBase, 12'b0});
++    endmethod
++
++    method Data readPvtSz;
++        return zeroExtend(entries[idx_reg].pvtSz);
++    endmethod
++
++    method Data readIdWidth;
++        return zeroExtend(id_width_reg);
++    endmethod
++
++    method Bit#(5)     teeIdShift = pvt_shift;
++    method TeeCamColor teeIdMax   = tee_id_max_reg;
++    method Bit#(21)    teePvtMask = pvt_mask;
++endmodule
+diff --git a/src_SSITH_P3/xilinx_ip/component.xml b/src_SSITH_P3/xilinx_ip/component.xml
+index bd3820e..116d868 100644
+--- a/src_SSITH_P3/xilinx_ip/component.xml
++++ b/src_SSITH_P3/xilinx_ip/component.xml
+@@ -2511,6 +2511,11 @@
+         <spirit:fileType>verilogSource</spirit:fileType>
+         <spirit:userFileType>IMPORTED_FILE</spirit:userFileType>
+       </spirit:file>
++      <spirit:file>
++        <spirit:name>../Verilog_RTL/mkTeeCam.v</spirit:name>
++        <spirit:fileType>verilogSource</spirit:fileType>
++        <spirit:userFileType>IMPORTED_FILE</spirit:userFileType>
++      </spirit:file>
+       <spirit:file>
+         <spirit:name>../Verilog_RTL/mkSplitLSQ.v</spirit:name>
+         <spirit:fileType>verilogSource</spirit:fileType>

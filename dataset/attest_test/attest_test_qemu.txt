@@ -1,0 +1,52 @@
+sgx_create_enclave: loaded at 0x41400000 (align=22, sz=0x400000, filesz=0x1720)
+sgx_create_enclave: ioctl CREATE (uaddr=0x41400000, sz=0x302000, relocs_off=0x15b0, relocs_sz=0xa0, text_vma=0x1000, pvt_slots=0)
+sgx_create_enclave: measured bytes written to /root/attest_test/measured.bin (64 header + 259 pages)
+sgx_create_enclave: measurement = 279111545b57661b5ac05ecc0d92c5b3c6c92862b40b11b7435d95c857db6c1f
+sgx_create_enclave: loaded at 0x41800000 (align=22, sz=0x400000, filesz=0x1720)
+sgx_create_enclave: ioctl CREATE (uaddr=0x41800000, sz=0x302000, relocs_off=0x15b0, relocs_sz=0xa0, text_vma=0x1000, pvt_slots=0)
+sgx_create_enclave: measured bytes written to /root/attest_test/measured.bin (64 header + 259 pages)
+sgx_create_enclave: measurement = 279111545b57661b5ac05ecc0d92c5b3c6c92862b40b11b7435d95c857db6c1f
+=== PRISM attestation test ===
+Enclave 1 created (eid=0x60000)
+ATTEST create_measurement=279111545b57661b5ac05ecc0d92c5b3c6c92862b40b11b7435d95c857db6c1f
+ATTEST otype=0x60000
+ATTEST chal=a6e434dc969c2ea39639828aeca619f3eb5f8a73f2303f9f92725bc2b359f742
+ATTEST measurement=279111545b57661b5ac05ecc0d92c5b3c6c92862b40b11b7435d95c857db6c1f
+ATTEST hmm_measurement=e0aed701f3e8a57f78088dfc584f68ac80128c9335da9359e47fdf870d61a162
+ATTEST sig=4c23b76f506f7ca640551298a89b3a722c247125db520b2bb9caf2729528198068b872fd6fabb62c0c32f9a914e6a51eed1334f0e475eef7131c6000d2f9d508
+ATTEST pubkey=d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a
+    [1] report for own enclave, non-zero signature : PASS
+    [2] report measurement == create measurement : PASS
+ATTEST otype=0x60000
+ATTEST chal=3e1377ee32208f9da88ee270cd5586eca5f0fc091365edec86fd597ff288c3c2
+ATTEST measurement=279111545b57661b5ac05ecc0d92c5b3c6c92862b40b11b7435d95c857db6c1f
+ATTEST hmm_measurement=e0aed701f3e8a57f78088dfc584f68ac80128c9335da9359e47fdf870d61a162
+ATTEST sig=f4adb0961843a185a7348c9afbd5767d236b831b34f6e9890b7e2bb784545ad350c9a3f51aa51e9c050e8428d5a7d561c7cc482f3a7e5d68563dc01f129c2303
+ATTEST pubkey=d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a
+    [3] different challenge -> different signature : PASS
+    [4] same challenge -> same signature : PASS
+    [5] HMM measurement identical across reports : PASS
+Enclave 2 created (eid=0x68000)
+ATTEST otype=0x68000
+ATTEST chal=a6e434dc969c2ea39639828aeca619f3eb5f8a73f2303f9f92725bc2b359f742
+ATTEST measurement=279111545b57661b5ac05ecc0d92c5b3c6c92862b40b11b7435d95c857db6c1f
+ATTEST hmm_measurement=e0aed701f3e8a57f78088dfc584f68ac80128c9335da9359e47fdf870d61a162
+ATTEST sig=13ca46a2cfbeb860f32d34c1ee430d9d15ac75f020f63255859f7fc3117d951fb4e62671a6c8f47d77b580332a9eeae1d5cc4e28745f1ae10fd0c121facfeb0d
+ATTEST pubkey=d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a
+    [6] second enclave: same measurement, own otype, different signature : PASS
+[enclave] attested enclave entered
+[enclave] attested enclave entered
+    [7] both enclaves entered : PASS
+Summary: 7 passed, 0 failed
+=== ALL PASS ===
+app exit=0
+VERIFY Ed25519 self-test (RFC 8032 test vector 1) : PASS
+VERIFY reports found in the guest log : PASS (3 reports)
+VERIFY HMM public key is the documented key : PASS (d75a980182b10ab7...)
+VERIFY measurement == SHA-256 of the dumped measured bytes : PASS (279111545b57661b...)
+VERIFY Ed25519 signature verifies for every report : PASS (3 reports, 2 enclave otypes)
+VERIFY report with a flipped challenge bit does not verify : PASS
+VERIFY report rebound to another otype does not verify : PASS
+VERIFY HMM measurement == SHA-256 of the firmware [_ftext, __stop___cap_relocs) : PASS (63112 bytes, e0aed701f3e8a57f...)
+VERIFY summary: 8 passed, 0 failed
+VERIFY: ALL PASS

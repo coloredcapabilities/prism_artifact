@@ -1,0 +1,624 @@
+diff -ruN -x Generated -x '*.so' -x '*_app' -x '*.o' -x '*.token' -x '*.pem' -x '*.log' -x '*.csv' -x '*.sql' -x data -x gutenberg -x .gitignore -x .claude -x README.md -x LICENSE -x sqlite3.c -x sqlite3.h -x '*.db' -x select1 a/App/App.cpp b/App/App.cpp
+--- a/App/App.cpp	2026-12-16 15:59:36.593971463 +0100
++++ b/App/App.cpp	2026-12-16 15:59:36.602971463 +0100
+@@ -13,6 +13,8 @@
+ #include "sgx_urts.h"
+ #include "sgx_utils/sgx_utils.h"
+ 
++#include "time.h"
++
+ using namespace std;
+ 
+ /* Global EID */
+@@ -24,13 +26,14 @@
+ }
+ 
+ int main(int argc, char const *argv[]) {
++	clock_t begin = clock();
+ 	if(argc != 3){
+ 		cout<<"Usage: prog data.file knum"<<endl;
+ 		return 1;
+ 	}
+ 
+ 	cout << "Start data loading..." << endl;
+-	auto dataloading = chrono::high_resolution_clock::now();
++	//auto dataloading = chrono::high_resolution_clock::now();
+ 
+ 	string datafilename = argv[1];
+ 	//Fetching number of clusters
+@@ -41,9 +44,10 @@
+ 	std::vector<pair<float, float>> points;
+ 	while (std::getline(infile, line))
+ 	{
+-		std::istringstream iss(line);
++		// std::istringstream iss(line);
+ 		float a, b;
+-		if (!(iss >> a >> b)) { continue; } // error
++		// if (!(iss >> a >> b)) { continue; } // error
++    if (std::sscanf(line.c_str(), "%f %f", &a, &b) != 2) { continue; } // error 
+ 		points.push_back(make_pair(a, b));
+ 	}
+ 	int npoints = points.size();
+@@ -54,44 +58,72 @@
+ 		data[curpoint++] = point.first;
+ 		data[curpoint++] = point.second;
+ 	}
+-	float **dataparam;
+-	curpoint = 0;
+-	dataparam = new float*[npoints];
+-	for (int i = 0; i < npoints; ++i) {
+-		dataparam[i] = new float[2];
+-	  // each i-th pointer is now pointing to dynamic array (size 10) of actual int values
+-	}
+-	for (int i = 0; i < npoints; ++i) {
+-		for (int j = 0; j < 2; ++j){
+-			dataparam[i][j] = data[curpoint++];
+-		}
+-	}
+-
++	// float **dataparam;
++	// curpoint = 0;
++	// dataparam = new float*[npoints];
++	// for (int i = 0; i < npoints; ++i) {
++	// 	dataparam[i] = new float[2];
++	//   // each i-th pointer is now pointing to dynamic array (size 10) of actual int values
++	// }
++	// for (int i = 0; i < npoints; ++i) {
++	// 	for (int j = 0; j < 2; ++j){
++	// 		dataparam[i][j] = data[curpoint++];
++	// 	}
++	// }
++	clock_t end = clock();
++	double data_load_time = (double)(end-begin)/CLOCKS_PER_SEC;
+ 	cout << "Start enclave init..." << endl;
+-	auto enclaveinit = chrono::high_resolution_clock::now();
++	//auto enclaveinit = chrono::high_resolution_clock::now();
+ 
+-    if (initialize_enclave(&global_eid, "enclave.token", "enclave.signed.so") < 0) {
++    begin = clock();
++    if (initialize_enclave(&global_eid, "enclave.token", "kmeans_enclave.so") < 0) {
+         std::cout << "Fail to initialize enclave." << std::endl;
+         return 1;
+     }
+-
++    end = clock();
++    double create_time = (double)(end-begin)/CLOCKS_PER_SEC;
+     cout << "Before calling secure_operation...npoints: " << npoints <<", K: " << K << endl;
+ 
+-	cout << "Start calculation..." << endl;
+-	auto calculate = chrono::high_resolution_clock::now();
+-
+-	size_t ndata = npoints * 2;
+-    secure_kmeans(global_eid, dataparam, npoints, K, ndata);
++    cout << "Start calculation..." << endl;
++    //auto calculate = chrono::high_resolution_clock::now();
++    begin = clock();
++    size_t ndata = npoints * 2;
++    // secure_kmeans(global_eid, dataparam, npoints, K, ndata);
++	secure_kmeans(global_eid, data, npoints, K, ndata);
++    end = clock();
++    double exec_time = (double)(end-begin)/CLOCKS_PER_SEC;
+     printf("%s\n", "DEBUG_A1");
+     free(data);
+-    free(dataparam);
+-	cout << "Finishing..." << endl;
+-	auto finish = chrono::high_resolution_clock::now();
+-
+-	chrono::duration<double> duration1 = enclaveinit - dataloading;
+-	chrono::duration<double> duration2 = calculate - enclaveinit;
+-	chrono::duration<double> duration3 = finish - calculate;
+-	cout << duration1.count() << ", " << duration2.count() << ", " << duration3.count() << endl;
++    // free(dataparam);
++
++    begin = clock();
++    if(SGX_SUCCESS != sgx_destroy_enclave(global_eid)){
++	printf("Failed to destroy enclave\n");
++	return -1;
++    }
++    end = clock();
++    double destroy_time = (double)(end-begin)/CLOCKS_PER_SEC;
++    //auto destroy = chrono::high_resolution_clock::now();
++
++    /*
++    cout << "Finishing..." << endl;
++    auto finish = chrono::high_resolution_clock::now();
++    chrono::duration<double> duration1 = enclaveinit - dataloading; // data loading
++    chrono::duration<double> duration2 = calculate - enclaveinit; // enclave init
++    chrono::duration<double> duration3 = finish - calculate; // calculation
++    chrono::duration<double> duration4 = destroy - finish; // calculation
++    cout << duration1.count() << ", " << duration2.count() << ", " << duration3.count() << ", " << duration4.count() << endl;
++    */
++
++
++    FILE* file = fopen("./sgx_timing.csv", "a");
++    if(file != NULL){
++        printf("%d, %d, %f, %f, %f, %f\n", npoints, K, data_load_time, create_time, exec_time, destroy_time);
++        fprintf(file, "%d, %d, %f, %f, %f, %f\n", npoints, K, data_load_time, create_time, exec_time, destroy_time);
++    } else {
++        printf("Cannot open file\n");
++    }
++    fclose(file);
+ 
+     return 0;
+ }
+diff -ruN -x Generated -x '*.so' -x '*_app' -x '*.o' -x '*.token' -x '*.pem' -x '*.log' -x '*.csv' -x '*.sql' -x data -x gutenberg -x .gitignore -x .claude -x README.md -x LICENSE -x sqlite3.c -x sqlite3.h -x '*.db' -x select1 a/Enclave/Enclave.cpp b/Enclave/Enclave.cpp
+--- a/Enclave/Enclave.cpp	2026-12-16 15:59:36.593971463 +0100
++++ b/Enclave/Enclave.cpp	2026-12-16 15:59:36.602971463 +0100
+@@ -6,7 +6,7 @@
+ #include <float.h>
+ #include <math.h>
+ 
+-int* k_means(float** data, int n, int m, int k, float t, float** centroids) {
++int* k_means(float* data, int n, int m, int k, float t, float** centroids) {
+ 
+ 	// output cluster label for each data point
+ 	int * labels = (int * ) calloc(n, sizeof(int));
+@@ -26,7 +26,7 @@
+ 			c[i] = (float * ) calloc(m, sizeof(float));
+ 		}
+ 		// pick k points as initial centroids
+-		for (j = m; j-- > 0; c[i][j] = data[h][j]);
++		for (j = m; j-- > 0; c[i][j] = data[h*m + j]);
+ 	}
+ 
+ 	do {
+@@ -43,7 +43,7 @@
+ 			float min_distance = DBL_MAX;
+ 			for (i = 0; i < k; i++) {
+ 				float distance = 0;
+-				for (j = m; j-- > 0; distance += pow(data[h][j] - c[i][j], 2));
++				for (j = m; j-- > 0; distance += pow(data[h*m + j] - c[i][j], 2));
+ 				if (distance < min_distance) {
+ 					labels[h] = i;
+ 					min_distance = distance;
+@@ -51,7 +51,7 @@
+ 			}
+ 
+ 			// update size and temp centroid of the destination cluster
+-			for (j = m; j-- > 0; c1[labels[h]][j] += data[h][j]);
++			for (j = m; j-- > 0; c1[labels[h]][j] += data[h*m + j]);
+ 			counts[labels[h]]++;
+ 			// update standard error
+ 			error += min_distance;
+@@ -85,7 +85,7 @@
+ }
+ 
+ 
+-void secure_kmeans(float** data, int npoints, int k, size_t ndata) {
++void secure_kmeans(float* data, int npoints, int k, size_t ndata) {
+ 	char message[200];
+ 	snprintf(message, 200, "data size: %d, # cluster: %d", npoints, k);
+ 	print_message(message);
+@@ -94,9 +94,9 @@
+ 	int * labels;
+ 	print_message("DEBUG_E1");
+ 	int dim = 2;
+-	labels = k_means(data, npoints, dim, k, 1e-4, NULL);
++	labels = k_means(data, npoints, dim, k, 1e-8, NULL);
+ 	print_message("DEBUG_E2");
+-	for (int i = 0; i < 20; i++) {
++	for (int i = npoints-20; i < npoints; i++) {
+ 	    snprintf(message, 200, "data point %d is in cluster %d", i, labels[i]);
+ 	    print_message(message);
+ 	}
+diff -ruN -x Generated -x '*.so' -x '*_app' -x '*.o' -x '*.token' -x '*.pem' -x '*.log' -x '*.csv' -x '*.sql' -x data -x gutenberg -x .gitignore -x .claude -x README.md -x LICENSE -x sqlite3.c -x sqlite3.h -x '*.db' -x select1 a/Enclave/Enclave.edl b/Enclave/Enclave.edl
+--- a/Enclave/Enclave.edl	2026-12-16 15:59:36.593971463 +0100
++++ b/Enclave/Enclave.edl	2026-12-16 15:59:36.602971463 +0100
+@@ -4,7 +4,7 @@
+     trusted {
+         /* define ECALLs here. ECALLS are calls executed from outside of the enclave, which
+            should be performed inside the enclave */
+-        public void secure_kmeans([in, count=ndata] float** data, int npoints, int k, size_t ndata);
++        public void secure_kmeans([in, count=ndata] float* data, int npoints, int k, size_t ndata);
+     };
+ 
+     untrusted {
+diff -ruN -x Generated -x '*.so' -x '*_app' -x '*.o' -x '*.token' -x '*.pem' -x '*.log' -x '*.csv' -x '*.sql' -x data -x gutenberg -x .gitignore -x .claude -x README.md -x LICENSE -x sqlite3.c -x sqlite3.h -x '*.db' -x select1 a/gen_points.py b/gen_points.py
+--- a/gen_points.py	2026-12-16 15:59:36.594971463 +0100
++++ b/gen_points.py	2026-12-16 15:59:36.605971463 +0100
+@@ -12,7 +12,7 @@
+  
+  
+ def generate_points(npoints, radius):
+-    points = [Point() for _ in xrange(npoints)]
++    points = [Point() for _ in range(npoints)]
+  
+     # note: this is not a uniform 2-d distribution
+     for p in points:
+@@ -30,22 +30,45 @@
+         for point in points:
+             fout.write("%s %s\n" % (point.x, point.y))
+                     
++# def main():
++#     NMAX = 1000000
++#     argc = len(sys.argv) - 1
++#     if argc != 2:
++#         print ("PROG nPoints file")
++#         exit (1)
++#     else:
++#         npoints = int(sys.argv[1])
++#         fname = sys.argv[2]
++#         nleft = npoints
++#         while nleft > NMAX:
++#             nleft -= NMAX
++#             points = generate_points(NMAX, 10)
++#             write_points_to_file(fname, points)
++#         points = generate_points(nleft, 10)
++#         write_points_to_file(fname, points)
+ def main():
+-    NMAX = 1000000
+-    argc = len(sys.argv) - 1
+-    if argc != 2:
+-        print ("PROG nPoints file")
+-        exit (1)
+-    else:
+-        npoints = int(sys.argv[1])
+-        fname = sys.argv[2]
+-        nleft = npoints
+-        while nleft > NMAX:
+-            nleft -= NMAX
+-            points = generate_points(NMAX, 10)
+-            write_points_to_file(fname, points)
+-        points = generate_points(nleft, 10)
+-        write_points_to_file(fname, points)
++    if len(sys.argv) != 3:
++        print("PROG nPoints file")
++        sys.exit(1)
++
++    npoints = int(sys.argv[1])
++    fname = sys.argv[2]
++    batch_size = 1000000
++
++    # Ensure the file is fresh
++    if os.path.exists(fname):
++        os.remove(fname)
++
++    # Correctly chunk generation to prevent memory spikes
++    with open(fname, "a") as fout:
++        while npoints > 0:
++            current_batch = min(npoints, batch_size)
++            points = generate_points(current_batch, 10)
++            
++            for point in points:
++                fout.write(f"{point.x} {point.y}\n")
++            
++            npoints -= current_batch
+ 
+ if __name__ == "__main__":
+     main()
+diff -ruN -x Generated -x '*.so' -x '*_app' -x '*.o' -x '*.token' -x '*.pem' -x '*.log' -x '*.csv' -x '*.sql' -x data -x gutenberg -x .gitignore -x .claude -x README.md -x LICENSE -x sqlite3.c -x sqlite3.h -x '*.db' -x select1 a/kmeans.cpp b/kmeans.cpp
+--- a/kmeans.cpp	2026-12-16 15:59:36.594971463 +0100
++++ b/kmeans.cpp	2026-12-16 15:59:36.605971463 +0100
+@@ -158,9 +158,9 @@
+ 	int dim = 2;
+ 	labels = k_means(dataparam, npoints, dim, K, 1e-4, NULL);
+ 	printf("DEBUG_E2\n");
+-	for (int i = 0; i < 20; i++) {
+-	    printf("data point %d is in cluster %d\n", i, labels[i]);
+-	}
++//	for (int i = 0; i < 20; i++) {
++//	    printf("data point %d is in cluster %d\n", i, labels[i]);
++//	}
+ 
+ 	free(labels);
+ 
+diff -ruN -x Generated -x '*.so' -x '*_app' -x '*.o' -x '*.token' -x '*.pem' -x '*.log' -x '*.csv' -x '*.sql' -x data -x gutenberg -x .gitignore -x .claude -x README.md -x LICENSE -x sqlite3.c -x sqlite3.h -x '*.db' -x select1 a/Makefile b/Makefile
+--- a/Makefile	2026-12-16 15:59:36.594971463 +0100
++++ b/Makefile	2026-12-16 15:59:36.605971463 +0100
+@@ -1,213 +1,76 @@
++# Makefile — sgx-kmeans PRISM example
+ #
+-# Copyright (C) 2011-2016 Intel Corporation. All rights reserved.
+-#
+-# Redistribution and use in source and binary forms, with or without
+-# modification, are permitted provided that the following conditions
+-# are met:
+-#
+-#   * Redistributions of source code must retain the above copyright
+-#     notice, this list of conditions and the following disclaimer.
+-#   * Redistributions in binary form must reproduce the above copyright
+-#     notice, this list of conditions and the following disclaimer in
+-#     the documentation and/or other materials provided with the
+-#     distribution.
+-#   * Neither the name of Intel Corporation nor the names of its
+-#     contributors may be used to endorse or promote products derived
+-#     from this software without specific prior written permission.
+-#
+-# THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+-# "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+-# LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+-# A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+-# OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+-# SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+-# LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+-# DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+-# THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+-# (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+-# OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+-#
+-#
+-
+-######## SGX SDK Settings ########
+-
+-SGX_SDK ?= /home/fuwang/sgxsdk
+-SGX_MODE ?= SIM
+-SGX_ARCH ?= x64
+-
+-ifeq ($(shell getconf LONG_BIT), 32)
+-	SGX_ARCH := x86
+-else ifeq ($(findstring -m32, $(CXXFLAGS)), -m32)
+-	SGX_ARCH := x86
+-endif
+-
+-ifeq ($(SGX_ARCH), x86)
+-	SGX_COMMON_CFLAGS := -m32
+-	SGX_LIBRARY_PATH := $(SGX_SDK)/lib
+-	SGX_ENCLAVE_SIGNER := $(SGX_SDK)/bin/x86/sgx_sign
+-	SGX_EDGER8R := $(SGX_SDK)/bin/x86/sgx_edger8r
+-else
+-	SGX_COMMON_CFLAGS := -m64
+-	SGX_LIBRARY_PATH := $(SGX_SDK)/lib64
+-	SGX_ENCLAVE_SIGNER := $(SGX_SDK)/bin/x64/sgx_sign
+-	SGX_EDGER8R := $(SGX_SDK)/bin/x64/sgx_edger8r
+-endif
+-
+-ifeq ($(SGX_DEBUG), 1)
+-ifeq ($(SGX_PRERELEASE), 1)
+-$(error Cannot set SGX_DEBUG and SGX_PRERELEASE at the same time!!)
+-endif
+-endif
+-
+-ifeq ($(SGX_DEBUG), 1)
+-		SGX_COMMON_CFLAGS += -O0 -g
+-else
+-		SGX_COMMON_CFLAGS += -O2
+-endif
+-
+-######## App Settings ########
+-
+-ifneq ($(SGX_MODE), HW)
+-	Urts_Library_Name := sgx_urts_sim
+-else
+-	Urts_Library_Name := sgx_urts
+-endif
+-
+-# App_Cpp_Files := App/App.cpp $(wildcard App/Edger8rSyntax/*.cpp) $(wildcard App/TrustedLibrary/*.cpp)
+-App_Cpp_Files := App/App.cpp App/sgx_utils/sgx_utils.cpp
+-# App_Include_Paths := -IInclude -IApp -I$(SGX_SDK)/include
+-App_Include_Paths := -IApp -I$(SGX_SDK)/include
+-
+-App_C_Flags := $(SGX_COMMON_CFLAGS) -fPIC -Wno-attributes $(App_Include_Paths)
+-
+-# Three configuration modes - Debug, prerelease, release
+-#   Debug - Macro DEBUG enabled.
+-#   Prerelease - Macro NDEBUG and EDEBUG enabled.
+-#   Release - Macro NDEBUG enabled.
+-ifeq ($(SGX_DEBUG), 1)
+-		App_C_Flags += -DDEBUG -UNDEBUG -UEDEBUG
+-else ifeq ($(SGX_PRERELEASE), 1)
+-		App_C_Flags += -DNDEBUG -DEDEBUG -UDEBUG
+-else
+-		App_C_Flags += -DNDEBUG -UEDEBUG -UDEBUG
+-endif
+-
+-App_Cpp_Flags := $(App_C_Flags) -std=c++11
+-App_Link_Flags := $(SGX_COMMON_CFLAGS) -L$(SGX_LIBRARY_PATH) -l$(Urts_Library_Name) -lpthread
+-
+-ifneq ($(SGX_MODE), HW)
+-	App_Link_Flags += -lsgx_uae_service_sim
+-else
+-	App_Link_Flags += -lsgx_uae_service
+-endif
+-
+-App_Cpp_Objects := $(App_Cpp_Files:.cpp=.o)
+-
+-App_Name := app
+-
+-######## Enclave Settings ########
+-
+-ifneq ($(SGX_MODE), HW)
+-	Trts_Library_Name := sgx_trts_sim
+-	Service_Library_Name := sgx_tservice_sim
+-else
+-	Trts_Library_Name := sgx_trts
+-	Service_Library_Name := sgx_tservice
+-endif
+-Crypto_Library_Name := sgx_tcrypto
+-
+-# Enclave_Cpp_Files := Enclave/Enclave.cpp $(wildcard Enclave/Edger8rSyntax/*.cpp) $(wildcard Enclave/TrustedLibrary/*.cpp)
+-Enclave_Cpp_Files := Enclave/Enclave.cpp Enclave/Sealing/Sealing.cpp
+-# Enclave_Include_Paths := -IInclude -IEnclave -I$(SGX_SDK)/include -I$(SGX_SDK)/include/tlibc -I$(SGX_SDK)/include/stlport
+-Enclave_Include_Paths := -IEnclave -I$(SGX_SDK)/include -I$(SGX_SDK)/include/tlibc -I$(SGX_SDK)/include/stlport
+-
+-Enclave_C_Flags := $(SGX_COMMON_CFLAGS) -nostdinc -fvisibility=hidden -fpie -fstack-protector $(Enclave_Include_Paths)
+-Enclave_Cpp_Flags := $(Enclave_C_Flags) -std=c++03 -nostdinc++
+-Enclave_Link_Flags := $(SGX_COMMON_CFLAGS) -Wl,--no-undefined -nostdlib -nodefaultlibs -nostartfiles -L$(SGX_LIBRARY_PATH) \
+-	-Wl,--whole-archive -l$(Trts_Library_Name) -Wl,--no-whole-archive \
+-	-Wl,--start-group -lsgx_tstdc -l$(Crypto_Library_Name) -l$(Service_Library_Name) -Wl,--end-group \
+-	-Wl,-Bstatic -Wl,-Bsymbolic -Wl,--no-undefined \
+-	-Wl,-pie,-eenclave_entry -Wl,--export-dynamic  \
+-	-Wl,--defsym,__ImageBase=0
+-	# -Wl,--version-script=Enclave/Enclave.lds
+-
+-Enclave_Cpp_Objects := $(Enclave_Cpp_Files:.cpp=.o)
+-
+-Enclave_Name := enclave.so
+-Signed_Enclave_Name := enclave.signed.so
+-Enclave_Config_File := Enclave/Enclave.config.xml
+-
+-ifeq ($(SGX_MODE), HW)
+-ifneq ($(SGX_DEBUG), 1)
+-ifneq ($(SGX_PRERELEASE), 1)
+-Build_Mode = HW_RELEASE
+-endif
+-endif
+-endif
+-
+-
+-.PHONY: all run
+-
+-ifeq ($(Build_Mode), HW_RELEASE)
+-all: $(App_Name) $(Enclave_Name)
+-	@echo "The project has been built in release hardware mode."
+-	@echo "Please sign the $(Enclave_Name) first with your signing key before you run the $(App_Name) to launch and access the enclave."
+-	@echo "To sign the enclave use the command:"
+-	@echo "   $(SGX_ENCLAVE_SIGNER) sign -key <your key> -enclave $(Enclave_Name) -out <$(Signed_Enclave_Name)> -config $(Enclave_Config_File)"
+-	@echo "You can also sign the enclave using an external signing tool. See User's Guide for more details."
+-	@echo "To build the project in simulation mode set SGX_MODE=SIM. To build the project in prerelease mode set SGX_PRERELEASE=1 and SGX_MODE=HW."
+-else
+-all: $(App_Name) $(Signed_Enclave_Name)
+-endif
+-
+-run: all
+-ifneq ($(Build_Mode), HW_RELEASE)
+-	@$(CURDIR)/$(App_Name)
+-	@echo "RUN  =>  $(App_Name) [$(SGX_MODE)|$(SGX_ARCH), OK]"
+-endif
+-
+-######## App Objects ########
+-
+-App/Enclave_u.c: $(SGX_EDGER8R) Enclave/Enclave.edl
+-	@cd App && $(SGX_EDGER8R) --untrusted ../Enclave/Enclave.edl --search-path ../Enclave --search-path $(SGX_SDK)/include
+-	@echo "GEN  =>  $@"
+-
+-App/Enclave_u.o: App/Enclave_u.c
+-	@$(CC) $(App_C_Flags) -c $< -o $@
+-	@echo "CC   <=  $<"
+-
+-App/%.o: App/%.cpp
+-	@$(CXX) $(App_Cpp_Flags) -c $< -o $@
+-	@echo "CXX  <=  $<"
+-
+-$(App_Name): App/Enclave_u.o $(App_Cpp_Objects)
+-	@$(CXX) $^ -o $@ $(App_Link_Flags)
+-	@echo "LINK =>  $@"
+-
+-
+-######## Enclave Objects ########
+-
+-Enclave/Enclave_t.c: $(SGX_EDGER8R) Enclave/Enclave.edl
+-	@cd Enclave && $(SGX_EDGER8R) --trusted ../Enclave/Enclave.edl --search-path ../Enclave --search-path $(SGX_SDK)/include
+-	@echo "GEN  =>  $@"
+-
+-Enclave/Enclave_t.o: Enclave/Enclave_t.c
+-	@$(CC) $(Enclave_C_Flags) -c $< -o $@
+-	@echo "CC   <=  $<"
+-
+-Enclave/%.o: Enclave/%.cpp
+-	@$(CXX) $(Enclave_Cpp_Flags) -c $< -o $@
+-	@echo "CXX  <=  $<"
+-
+-$(Enclave_Name): Enclave/Enclave_t.o $(Enclave_Cpp_Objects)
+-	@$(CXX) $^ -o $@ $(Enclave_Link_Flags)
+-	@echo "LINK =>  $@"
+-
+-$(Signed_Enclave_Name): $(Enclave_Name)
+-	@$(SGX_ENCLAVE_SIGNER) sign -key Enclave/Enclave_private.pem -enclave $(Enclave_Name) -out $@ -config $(Enclave_Config_File)
+-	@echo "SIGN =>  $@"
++# Usage:
++#   make           — build enclave + host app
++#   make generate  — run EDL codegen only
++#   make install   — copy binaries to QEMU rootfs
++#   make clean
++
++ENCLAVE_NAME = kmeans_enclave
++APP_NAME     = kmeans_app
++ARCH       = riscv64-purecap
++CCC        = ${HOME}/cheri/cheribsd/tests_programs/ccc
++SGX_COMPAT = ../..
++EDL_TOOL   = $(SGX_COMPAT)/edl/edl_codegen.py
++GEN_DIR    = Generated
++SYSROOT    = ${HOME}/cheri/output/sdk/sysroot-riscv64-purecap
++ROOTFS     = ${HOME}/cheri/output/rootfs-riscv64-purecap
++
++# Source paths
++CINVOKE_ECALL_ASM = $(SGX_COMPAT)/urts/tee_cinvoke_ecall.S
++
++# Flags
++CFLAGS_COMMON = -O2 -g -Wall -Wcheri
++ENCLAVE_LD    = $(SGX_COMPAT)/trts/enclave.ld
++CFLAGS_ENC    = $(CFLAGS_COMMON) -fPIC -fvisibility=hidden -shared \
++                -I$(SGX_COMPAT)/include -I$(SGX_COMPAT)/trts -I$(GEN_DIR) \
++                -Wl,-Bsymbolic,-T,$(ENCLAVE_LD) -nostdlib \
++                -I${HOME}/cheri/output/sdk/sysroot-riscv64-purecap/usr/include/c++/v1 
++
++CFLAGS_HOST   = $(CFLAGS_COMMON) -I$(SGX_COMPAT)/include -I$(GEN_DIR)
++
++ENCLAVE_LIBS = $(SGX_COMPAT)/trts/lib/libenclave_rt.a
++
++.PHONY: all generate clean install
++
++all: generate $(ENCLAVE_NAME).so $(APP_NAME)
++
++# ---- EDL code generation ----
++
++generate: Enclave/Enclave.edl
++	python3 $(EDL_TOOL) $< --output-dir $(GEN_DIR) --enclave_c_or_cxx cxx --pvt-report
++
++# ---- Enclave (.so) ----
++
++$(ENCLAVE_NAME).so: generate Enclave/Enclave.cpp $(GEN_DIR)/Enclave_t.cpp $(ENCLAVE_LIBS)
++	$(CCC) $(ARCH) $(CFLAGS_ENC) -o $@ \
++		Enclave/Enclave.cpp \
++		$(GEN_DIR)/Enclave_t.cpp \
++		-L$(SGX_COMPAT)/trts/lib -lenclave_rt \
++		-lmd -lcrypto
++
++# ---- Host app ----
++
++$(APP_NAME): generate App/App.cpp App/sgx_utils/sgx_utils.cpp \
++             $(GEN_DIR)/Enclave_u.cpp \
++             $(SGX_COMPAT)/urts/sgx_urts.c $(CINVOKE_ECALL_ASM)
++	$(CCC) $(ARCH) $(CFLAGS_HOST) -o $@ \
++		App/App.cpp \
++		App/sgx_utils/sgx_utils.cpp \
++		$(GEN_DIR)/Enclave_u.cpp \
++		$(SGX_COMPAT)/urts/sgx_urts.c \
++		$(CINVOKE_ECALL_ASM) -ldl -lc++
++
++# ---- Install to rootfs ----
++
++install: all
++	mkdir -p $(ROOTFS)/root/$(ENCLAVE_NAME)
++	cp $(APP_NAME) $(ENCLAVE_NAME).so $(ROOTFS)/root/$(ENCLAVE_NAME)/
++	[ -f enclave.token ] && cp enclave.token $(ROOTFS)/root/$(ENCLAVE_NAME)/ || true
++	[ -d input_files ] && cp -r input_files $(ROOTFS)/root/$(ENCLAVE_NAME)/ || true
+ 
+-.PHONY: clean
++# ---- Clean ----
+ 
+ clean:
+-	@rm -f $(App_Name) $(Enclave_Name) $(Signed_Enclave_Name) $(App_Cpp_Objects) App/Enclave_u.* $(Enclave_Cpp_Objects) Enclave/Enclave_t.*
++	rm -f $(APP_NAME) $(ENCLAVE_NAME).so
++	rm -rf $(GEN_DIR)
+diff -ruN -x Generated -x '*.so' -x '*_app' -x '*.o' -x '*.token' -x '*.pem' -x '*.log' -x '*.csv' -x '*.sql' -x data -x gutenberg -x .gitignore -x .claude -x README.md -x LICENSE -x sqlite3.c -x sqlite3.h -x '*.db' -x select1 a/run_all.sh b/run_all.sh
+--- a/run_all.sh	1970-01-01 01:00:00.000000000 +0100
++++ b/run_all.sh	2026-12-16 15:59:36.605971463 +0100
+@@ -0,0 +1,27 @@
++MIN=100000
++MAX=200001
++INCR=10000
++
++echo "MIN = ${MIN}, MAX = ${MAX}, INCR = ${INCR}"
++
++DATA_PATH="../../baseline/sgx-kmeans/data"
++
++for ((SIZE=MIN; SIZE<=MAX; SIZE+=INCR)); do
++    echo "============ SIZE=${SIZE} ============"
++    echo "Locating ${DATA_PATH}/input_${SIZE}.txt..."
++    if [ -f "${DATA_PATH}/input_${SIZE}.txt" ]; then
++	echo "Found"
++    else
++	echo "Generating input_${SIZE}.txt..."
++	python3 gen_points.py "$SIZE" "${DATA_PATH}/input_${SIZE}.txt"
++        echo "Done"
++    fi
++    for K in {2..8}; do
++    	echo "Running kmeans for K=${K}..."
++	for i in {1..10}; do
++	    echo "${i}/10"
++	    ./app "${DATA_PATH}/input_${SIZE}.txt" "${K}"
++	done
++    done
++done
++

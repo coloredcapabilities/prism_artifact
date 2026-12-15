@@ -1,0 +1,14 @@
+/* Enclave.edl — Lifecycle test enclave interface */
+
+enclave {
+    trusted {
+        /* ECALLs */
+        public void ecall_spin([in] uint64_t *elapsed_ms);
+        public void ecall_simple(void);
+    };
+
+    untrusted {
+        /* OCALLs */
+        void ocall_sleep_ms(uint64_t ms);
+    };
+};

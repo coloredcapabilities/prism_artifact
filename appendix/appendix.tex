@@ -1,0 +1,70 @@
+% Artifact Appendix template for the NDSS Artifact Evaluation
+% version 1.1 (20250525)
+
+
+\appendices
+\section{Artifact Appendix}
+
+
+
+The artifact contains the complete software and hardware stack of PRISM. PRISM's evaluation consists of three parts: performance (Sec.~VI.A: the SGX applications and SPEC CPU 2006), fixed costs
+(Sec.~VI.B: Table~II area, critical path and HMM footprint) and security (Sec.~VI.C: temporal safety, isolation and remote attestation). The performance claim is reproduced in RTL simulation with
+MiBench (E6).
+
+\begin{tcolorbox}
+\textbf{Note:} SPEC CPU 2006 is licensed and the FPGA measurements need a Xilinx VCU118, so this artifact covers the experiments that run in QEMU emulation and cycle-accurate RTL simulation, all within one day on a commodity machine. The SPEC and FPGA numbers of the paper are provided as data. The experiments are described in Section~\ref{sec:ae-eval}.
+\end{tcolorbox}
+
+\subsection{Description \& Requirements}
+
+\subsubsection{How to access}
+\url{https://github.com/coloredcapabilities/prism_artifact}, tag \texttt{ndss27-ae}. Camera-ready: Zenodo DOI (to be inserted).
+
+\subsubsection{Hardware dependencies}
+Commodity x86-64 hardware with 32\,GB RAM and 50\,GB free disk space. 
+
+\subsubsection{Software dependencies}
+Docker (installed by \texttt{docker\_install.sh}). The image is Ubuntu 20.04 and builds CHERI-QEMU, CHERI-LLVM, CheriBSD, the PRISM firmware and the example enclaves itself. 
+
+\subsubsection{Benchmarks}
+CryptoEnclave, sgx-kmeans and SGX\_SQLite; the sqllogictest cases \texttt{select1--3} and \texttt{index\_between} 1/10/100/1000; the NIST Juliet CWE-416 test cases; MiBench (bare-metal, shipped with Toooba). 
+
+\subsection{Artifact Installation \& Configuration}
+\texttt{./docker\_install.sh}, then \texttt{docker build --network=host -f Dockerfile.prebuilt -t prism .} (about 15 minutes: CHERI clang, the CheriBSD guest and the Bluesim cores come as a checksummed 0.7\,GB tarball; the PRISM QEMU, the HMM, the runtime and the examples are built from the pinned sources and patches). \texttt{docker build --network=host -t prism .} builds the same image from source (about 8 compute-hours on 16 cores, 28\,GB). The Tamarin proofs (E5) use a second image, \texttt{docker build -f Dockerfile.tamarin -t prism-tamarin .} (2 minutes). Start the container (\texttt{docker run -it --name prism-run prism}) and boot the guest with \texttt{utils\_script/start\_qemu.sh} (3--5 minutes to the login prompt; ssh is forwarded to host port 10003). Run the experiment scripts from a second shell in the same container (\texttt{docker exec -it prism-run bash}). Every script reads \texttt{SSH\_PORT}/\texttt{SSH\_TARGET} and accepts \texttt{[user@host] [-p port]}.
+
+\subsection{Experiment Workflow}
+Each experiment consists of one or more host-side scripts in \texttt{utils\_script/} that copy the enclave and host binaries to the guest over ssh, run them, copy the log back to \texttt{\$RESULTS\_DIR} and print a summary. With the guest booted, \texttt{utils\_script/run\_all.sh} runs E0--E4 and the end-to-end part of E5 in sequence (about 1 compute-hour; \texttt{--quick} about 20 minutes) and \texttt{check\_results.py} compares every deterministic number with \texttt{dataset/}, printing one \texttt{MATCH}/\texttt{MISMATCH} line per test. The Tamarin part of E5 runs in its own image (\texttt{Dockerfile.tamarin}), E6 in the Bluesim image. The README gives the expected output of a clean run for each part; \texttt{CHANGES.md} lists the sixteen post-submission changes in the patches (none alters the paper's measurements).
+
+\subsection{Major Claims}
+\begin{itemize}
+    \item (C1): \textit{[SGX compatibility]} The three SGX applications build from upstream sources against the SGX-compatible runtime and run inside PRISM enclaves; EDL interfaces unchanged, 14--16 lines of enclave code changed each (plus 77 lines of OS-interface shim for SQLite), listed in \texttt{patches/apps/} (Sec.~V.D, VI.A). Shown by (E1).
+    \item (C2): \textit{[Scalability]} The $2^{15}$ bound on simultaneously live tracked objects is far from reached by the paper's SQLite workloads (peak 130--1,673, at most 5.1\%), with no fallback to untracked allocations (Sec.~VI). Shown by (E2).
+    \item (C3): \textit{[Security evaluation: temporal safety]} Temporal safety inside the enclave: all 392 Juliet CWE-416 use-after-free cases are detected with no false positive on the 392 benign cases (Sec.~VI.C); the temporal allocator survives identifier exhaustion (sweeps reclaim identifiers, stale stored capabilities are revoked) and stays correct under allocation fuzzing (Sec.~IV.C, V.E). Shown by (E3).
+    \item (C4): \textit{[Security evaluation: isolation and robustness]} Enclaves are isolated from a hostile OS and host: accesses without the enclave's hue are denied regardless of privilege, leaked hue capabilities are unusable and hues are never reused within a boot; malformed enclave descriptions, attestation requests, raw entries and ioctls are rejected without a crash; enclave resources are reclaimed when a process dies; only the exit status leaves the enclave in registers. Under load, interrupts anywhere in an enclave (entry trampoline included) are checkpointed by the HMM and resumed losslessly, and enclaves survive create/destroy churn and attest (Sec.~IV, V.B--V.D, VI.C). Shown by (E4).
+    \item (C5): \textit{[Attestation: Tamarin proof and end-to-end verification]} The remote-attestation protocol's five properties are proven in Tamarin (Sec.~VI.C, Appendix~C), and attestation reports verify offline from public information: Ed25519 signature under the HMM key, enclave and HMM measurements recomputed from the enclave file and firmware image (Sec.~IV). Shown by (E5).
+    \item (C6): \textit{[Performance (RTL simulation)]} PRISM adds no cycles over PICASSO: in cycle-accurate simulation of the RTL, all 15 MiBench benchmarks run cycle-identically on PRISM and PICASSO (ratio 1.000), both at 1.013x the CHERI-Toooba baseline (geomean) (Sec.~VI.A; MiBench replaces the paper's SPEC CPU 2006 runs). Shown by (E6).
+    \item (C7): \textit{[Hardware mechanisms (RTL simulation)]} On the RTL, a HAM entry programmed through the HMM CSRs is activated by \texttt{cinvoke} and deactivated by \texttt{texit}; accesses outside the entry and hue-less accesses to it are denied from U- and S-mode, only M-mode is exempt; an entry/exit pair costs 55 cycles against 12 for a plain call, and a memory loop under an active hue costs the same cycles as in the host (Sec.~IV, V.A). Shown by (E6).
+\end{itemize}
+
+\subsection{Evaluation}\label{sec:ae-eval}
+
+\subsubsection{Basic test (E0)}
+[5 human-minutes + 5 compute-minutes] \texttt{run\_basic\_test.sh}: \texttt{faulttest} enclave create/enter/exit, contained in-enclave CHERI fault, HMM-interposed page fault. \textit{[Results]} \texttt{=== ALL PASS ===}.
+
+\subsubsection{Experiment (E1)}
+[5 human-minutes + 15 compute-minutes] \texttt{run\_sgx\_apps.sh}: CryptoEnclave, sgx-kmeans, SGX\_SQLite in enclaves. \textit{[Results]} all apps complete; the \texttt{[pvt] REPORT} counters match \texttt{dataset/sgx\_apps/}. Timings are host-dependent; the paper's FPGA timings are provided as data.
+
+\subsubsection{Experiment (E2)}
+[10 human-minutes + 1 compute-hour] \texttt{extract\_sqllogic.sh} once (fetches the corpus), then \texttt{run\_sqlite\_slt.sh}. \textit{[Results]} all seven cases \texttt{PASS}; \texttt{peak\_live}, \texttt{total\_alloc}, \texttt{sweeps} equal \texttt{dataset/sqlite\_pvt/} (deterministic). \texttt{select1} alone (2 minutes) is a meaningful scaled-down run.
+
+\subsubsection{Experiment (E3)}
+[10 human-minutes + 27 compute-minutes] \texttt{run\_juliet.sh}; \texttt{run\_pvt\_test.sh} (default and 64-slot budgets); \texttt{run\_pvt\_fuzz\_test.sh} (4$\times$3000 malloc/free/realloc). \textit{[Results]} CWE-416 \texttt{392 / 392} detected and \texttt{392 / 392} benign clean; both budgets \texttt{REVOCATION+REUSE OK}, the 64-slot one also \texttt{SWEEP REVOKED STALE CAP OK}; fuzz 6 checks pass.
+
+\subsubsection{Experiment (E4)}
+[15 human-minutes + 12 compute-minutes] \texttt{run\_isolation\_test.sh} (host, cross-enclave and leaked-capability accesses); \texttt{run\_abuse\_test.sh} (14 crafted \texttt{/dev/tee} requests); \texttt{run\_lifecycle\_test.sh} (child killed mid-ECALL/in OCALL, fork, fd misuse); \texttt{run\_host\_abuse\_test.sh} (garbage arguments, re-entry, ioctl fuzz); \texttt{run\_regleak\_test.sh} (register canaries on every exit path); \texttt{run\_stress\_test.sh} (two enclaves alternate compute, OCALL storms and heap ECALLs for 60\,s, one destroyed, a third created); \texttt{run\_churn\_test.sh} (3+3 enclaves LIFO/FIFO, 500 reports). \textit{[Results]} isolation and abuse \texttt{=== ALL PASS ===}; lifecycle 5, host abuse 18 and register leak 6 checks pass, 0 leaks; stress \texttt{failures=0} with thousands of \texttt{intr\_resumes}; churn 18 checks pass.
+
+\subsubsection{Experiment (E5)}
+[3 human-minutes + 3 compute-minutes] \texttt{docker run --rm prism-tamarin} (image built from \texttt{Dockerfile.tamarin}) proves the five lemmas; \texttt{run\_attest\_test.sh} produces 3 reports that the host verifies. \textit{[Results]} all lemmas \texttt{verified} (6, 6, 6, 2, 6 steps); \texttt{=== ALL PASS ===} and \texttt{VERIFY: ALL PASS}.
+
+\subsubsection{Experiment (E6)}
+[10 human-minutes + 2--4 compute-hours] full or Bluesim image: \texttt{\textasciitilde/bench/run\_mibench.sh} (MiBench on the baseline, PICASSO and PRISM cores); \texttt{\textasciitilde/rtl/run\_tee\_rtl\_tests.sh \textasciitilde/rtl\_tests} (29 bare-metal HAM/\texttt{cinvoke}/\texttt{texit} programs). \textit{[Results]} PRISM cycle-identical to PICASSO on all 15 benchmarks (1.000), both 1.013x the baseline; Bluesim is deterministic, so \texttt{dataset/mibench/} is matched exactly. RTL tests: all 29 pass; entry+exit 55 vs.\ 12 cycles.

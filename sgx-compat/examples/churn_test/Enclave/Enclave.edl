@@ -1,0 +1,14 @@
+/* Enclave.edl — churn test enclave interface */
+
+enclave {
+    trusted {
+        /* ECALLs: functions the host can call into the enclave */
+        public void my_ecall([in, size=data_sz] uint8_t *data, size_t data_sz);
+        public uint32_t checksum_ecall([in, size=data_sz] uint8_t *data, size_t data_sz);
+    };
+
+    untrusted {
+        /* OCALLs: functions the enclave can call out to the host */
+        void print_message([string, in] const char *str);
+    };
+};

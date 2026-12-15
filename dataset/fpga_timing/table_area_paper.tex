@@ -1,0 +1,45 @@
+% \begin{table*}[t!]
+%     \centering
+
+%     \caption{Area and power costs on VCU118 @ 25MHz expressed in number of LUTs and registers, and Watts respectively.}\label{tab:hwcost}
+%     \resizebox{\textwidth}{!}{%
+%     \begin{tabular}{r rcc rcc rcc rcc}\toprule
+%         % \cmidrule(lr){2-7}\cmidrule(lr){8-10}
+%     & logic      & \multicolumn{2}{c}{$\Delta (\%)$} & memory & \multicolumn{2}{c}{$\Delta (\%)$} 
+%     & registers  & \multicolumn{2}{c}{$\Delta (\%)$} & power  & \multicolumn{2}{c}{$\Delta (\%)$} \\ \midrule
+%     CHERI-Toooba          & {688096} & \multicolumn{2}{c}{-}     % logic
+%                                & 20113 & \multicolumn{2}{c}{-}     % memory
+%                                & {419300} & \multicolumn{2}{c}{{-}}     % registers
+%                                & {6.471} & \multicolumn{2}{c}{-} \\  % power
+%     \PICASSO CHERI-Toooba & {720347} & \multicolumn{2}{c}{32251(+4.69)}     % logic
+%                                & {21611} & \multicolumn{2}{c}{1498(+7.65)}     % memory
+%                                & {445129} & \multicolumn{2}{c}{25829(+6.16)}     % registers
+%                                & {6.515} & \multicolumn{2}{c}{{0.04}} \\  % power
+%     PRISM CHERI-Toooba & {795776} & \multicolumn{2}{c}{107680 (+15.6)}     % logic
+%                                & {21611} & \multicolumn{2}{c}{1498(+7.65)}     % memory
+%                                & {465671} & \multicolumn{2}{c}{46371(+11.00)}     % registers
+%                                & {X} & \multicolumn{2}{c}{X} \\  % power
+%     \bottomrule%
+%     \end{tabular}}
+% \end{table*} 
+
+%%%% transpose
+
+\begin{table}[t!]
+    \centering
+    \caption{Area costs of \acron and \PICASSO implemented on the CHERI-Toooba core compared to standalone CHERI-Toooba (baseline). Values are recorded by synthesizing and implementing each design on VCU118 @ 25MHz.}\label{tab:hwcost}
+    \resizebox{\columnwidth}{!}{%
+    \Large
+    \begin{tabular}{rc rcc rcc}\toprule
+        % \cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(lr){6-7}
+    & \multicolumn{1}{c}{\textbf{Baseline}}
+    & \multicolumn{2}{c}{\textbf{\PICASSO}}
+    & \multicolumn{2}{c}{\textbf{\acron}} \\
+    & \textbf{value} & \textbf{value} & \textbf{$\Delta$ (\%)} & \textbf{value} & \textbf{$\Delta$ (\%)} \\ \midrule
+    LUTs      & {688096}  & {720347}  & {32251(+4.69)}  & {795776} & {107680 (+15.6)} \\
+    Memory    & {20113}   & {21611}   & {1498(+7.65)}   & {21611}  & {1498(+7.65)} \\
+    Registers & {419300}  & {445129}  & {25829(+6.16)}  & {465671} & {46371(+11.00)} \\
+    % Power (W) & {6.471}   & {6.515}   & {0.04}          & {X}      & {X} \\
+    \bottomrule%
+    \end{tabular}}
+\end{table}

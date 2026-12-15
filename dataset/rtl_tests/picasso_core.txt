@@ -1,0 +1,31 @@
+test                       result tohost / note
+tee_after_branch           FAIL   tohost=18446744073709551615
+tee_b2b                    FAIL   tohost=18446744073709551615
+tee_branch                 FAIL   tohost=18446744073709551615
+tee_cinvoke_texit          FAIL   tohost=18446744073709551615
+tee_cjalr_link             FAIL   tohost=18446744073709551615
+tee_color_switch           FAIL   tohost=18446744073709551615
+tee_compute                FAIL   tohost=18446744073709551615
+tee_csr_readback           FAIL   tohost=18446744073709551615
+tee_epoch_exhaust          FAIL   tohost=18446744073709551615
+tee_ham_active_cost_cc     PASS   host loop through PICASSO-coloured cap = 25096 cycles, through plain cap = 25096 cycles (no HAM involved)
+tee_ham_active_cost        FAIL   tohost=9223437982058610946
+tee_ham_active_cost_eo     FAIL   tohost=9223437982058610946
+tee_ham_active_cost_ld     FAIL   tohost=9223437982058610946
+tee_ham_active_cost_sp     FAIL   tohost=9223437982058610946
+tee_ham_active_cost_st     FAIL   tohost=9223437982058610946
+tee_heavy_mem              FAIL   tohost=18446744073709551615
+tee_ld_after               FAIL   tohost=0
+tee_max_cam                FAIL   tohost=18446744073709551615
+tee_mixed_access           FAIL   tohost=18446744073709551615
+tee_mmode_bypass           FAIL   tohost=18446744073709551615
+tee_multi_enclave          FAIL   tohost=18446744073709551615
+tee_ocall_loop             FAIL   tohost=18446744073709551615
+tee_pressure               FAIL   tohost=18446744073709551615
+tee_rapid                  FAIL   tohost=18446744073709551615
+tee_redirect_stress        FAIL   tohost=18446744073709551615
+tee_smode_conf             FAIL   tohost=0
+tee_store_burst            FAIL   tohost=18446744073709551615
+tee_transition_cycles      FAIL   tohost=18446744073709551615
+tee_umode_conf             FAIL   tohost=0
+SUMMARY: 1 passed, 28 failed, core=exe_HW_sim_picasso

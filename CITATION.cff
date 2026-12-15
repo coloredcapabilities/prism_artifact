@@ -1,0 +1,32 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "PRISM"
+repository-code: "https://github.com/coloredcapabilities/prism_artifact"
+authors:
+  - family-names: Gülmez
+    given-names: Merve
+  - family-names: Caulfield
+    given-names: Adam
+  - family-names: Englund
+    given-names: Håkan
+  - family-names: Asokan
+    given-names: N.
+  - family-names: Nyman
+    given-names: Thomas
+
+preferred-citation:
+  type: conference-paper
+  title: "PRISM: Lightweight Enclave Isolation with Prismatic Capabilities"
+  year: 2027
+  authors:
+  - family-names: Gülmez
+    given-names: Merve
+  - family-names: Caulfield
+    given-names: Adam
+  - family-names: Englund
+    given-names: Håkan
+  - family-names: Asokan
+    given-names: N.
+  - family-names: Nyman
+    given-names: Thomas
+  collection-title: "NDSS '27"

@@ -1,0 +1,10 @@
+benchmark,PICASSO,PRISM
+bzip2,1,1
+gobmk,1,1
+hmmer,1,1
+sjeng,1.04,1.05
+libquantum,1.01,1.09
+h264ref,1.01,0.99
+omnetpp,1.38,1.37
+xalancbmk,1.02,1.03
+geomean,1.05,1.06

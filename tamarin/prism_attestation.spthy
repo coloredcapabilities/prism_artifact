@@ -1,0 +1,104 @@
+theory prism_attestation
+begin
+
+builtins: hashing, signing, natural-numbers
+
+/// models installation & measurement of tcb software, plus generation of tcb's key pair
+rule Install_TCB:
+  let h_exp_tcb = h(~S_TCB) in
+  [Fr(~sk_prv), Fr(~S_TCB)]
+  --[
+	  TCB_Install(~sk_prv, h_exp_tcb),
+	  SecretKey(~sk_prv)
+  ]->
+  [
+  	!System_Init(~sk_prv, ~S_TCB),
+  	!Pk(pk(~sk_prv)),
+  	Out(pk(~sk_prv)),
+  	!ColoredTable(%1, 'none') 
+	]
+ 
+
+/// create_enclave --> 
+rule Create_enclave:
+	[Fr(~S_encl), !ColoredTable(%last_color, lc_h)]
+	--[Encl_Install(~S_encl, %last_color %+ %1)]->
+	[
+		!ColoredTable(%last_color %+ %1, h(~S_encl))
+	]
+
+rule Attestation_Request:
+	[In(<%color, chal>)]
+	--[ReceivedRequest(%color, chal)]->
+	[
+	  Get_Report(%color, chal)
+	]
+
+rule Generate_Report:
+  let 
+	  h_tcb = h(S_TCB)
+	  sig = sign(<%color, chal, h_tcb, h_encl>, k)
+  in
+  [ 
+  	!System_Init(k, S_TCB),
+  	Get_Report(%color, chal),
+  	!ColoredTable(%color, h_encl)
+  ]
+  --[ Signed(%color, chal, h_tcb, h_encl) ]->
+  [ Out(<<%color, chal, h_tcb, h_encl>, sig>) ]
+
+rule Verify_Signature:
+  [
+	  In(<report_data, sig>),
+	  !Pk(pk_prv)
+  ]
+  --[
+    Verified(report_data, verify(sig, report_data, pk_prv), pk_prv)
+    ]->
+  []
+
+lemma signature_check:
+  "All color chal h_tcb h_encl pk_prv #j.
+  Verified(<color, chal, h_tcb, h_encl>, true, pk_prv) @ j
+  & not (color = %1)
+    ==> (
+    	Ex  #i. 
+    	Signed(color, chal, h_tcb, h_encl) @ i 
+    	& i < j
+	)"
+
+lemma tcb_code_check: 
+  "All color chal h_tcb h_encl pk_prv #j. 
+  Verified(<color, chal, h_tcb, h_encl>, true, pk_prv) @ j
+    ==> (
+    	Ex #i sk_prv h_tcb_exp. 
+    	TCB_Install(sk_prv, h_tcb_exp) @ i 
+    	& (h_tcb = h_tcb_exp)
+    	& i < j
+    )"
+
+lemma encl_code_check:
+  "All color chal h_tcb h_encl pk_prv #j. 
+  Verified(<color, chal, h_tcb, h_encl>, true, pk_prv) @ j
+  & not (color = %1)
+    ==> (
+    	Ex s_encl_exp #i. 
+    	Encl_Install(s_encl_exp, color) @ i 
+    	& (h_encl = h(s_encl_exp))
+    	& i < j
+    )"
+
+lemma key_secrecy:
+  "All k #i. SecretKey(k) @ #i ==> not (Ex #j. K(k) @ #j)"
+
+lemma freshness:
+"All color chal h_tcb h_encl pk_prv #j. 
+  Verified(<color, chal, h_tcb, h_encl>, true, pk_prv) @ j
+  ==>
+  	Ex vrf_chal #i.
+  	ReceivedRequest(color, vrf_chal) @ i
+  	& (chal = vrf_chal)
+  	& i < j
+  "
+
+end

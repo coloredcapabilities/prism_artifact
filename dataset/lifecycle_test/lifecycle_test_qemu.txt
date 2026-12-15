@@ -1,0 +1,15 @@
+=== PRISM lifecycle test ===
+Enclave: ./lifecycle_enclave.so
+
+[1] child killed mid-ECALL, parent enclave works : PASS
+[2] child killed in OCALL, parent enclave works : PASS
+[3] fork with live enclave: parent enclave works after child exits : PASS
+[4] fd misuse (invalid eid, double destroy, ECALL after destroy, EBUSY) : PASS
+    (inside OCALL: sgx_destroy_enclave returned 0x0)
+    (note: ECALL after destroy-in-OCALL triggered SIGPROT, contained)
+[5] destroy from OCALL: returns error/crash contained, fresh enclave works : PASS
+
+Summary: 5 passed, 0 failed
+colours used: 7
+=== ALL PASS ===
+app exit=0

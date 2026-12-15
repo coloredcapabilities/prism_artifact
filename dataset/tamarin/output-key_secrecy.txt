@@ -1,0 +1,224 @@
+maude tool: 'maude'
+ checking version: 3.5.1. OK.
+ checking installation: OK.
+[Theory prism_attestation] Theory loaded
+[Theory prism_attestation] Theory translated
+[Theory prism_attestation] Derivation checks started
+[Theory prism_attestation] Derivation checks ended
+[Theory prism_attestation] Theory closed
+[Saturating Sources] Step 1 (Max 5)
+[Saturating Sources] Done
+theory prism_attestation
+
+begin
+
+// Function signature and definition of the equational theory E
+
+builtins: natural-numbers
+functions: fst/1, h/1, pair/2, pk/1, sign/2, snd/1, true/0, verify/3
+equations:
+    fst(<x.1, x.2>) = x.1,
+    snd(<x.1, x.2>) = x.2,
+    verify(sign(x.1, x.2), x.1, pk(x.2)) = true
+
+rule (modulo E) Install_TCB:
+   [ Fr( ~sk_prv ), Fr( ~S_TCB ) ]
+  --[ TCB_Install( ~sk_prv, h(~S_TCB) ), SecretKey( ~sk_prv ) ]->
+   [
+   !System_Init( ~sk_prv, ~S_TCB ), !Pk( pk(~sk_prv) ), Out( pk(~sk_prv) ),
+   !ColoredTable( %1, 'none' )
+   ]
+
+  /* has exactly the trivial AC variant */
+
+rule (modulo E) Create_enclave:
+   [ Fr( ~S_encl ), !ColoredTable( %last_color, lc_h ) ]
+  --[ Encl_Install( ~S_encl, (%last_color%+%1) ) ]->
+   [ !ColoredTable( (%last_color%+%1), h(~S_encl) ) ]
+
+  // loop breaker: [1]
+  /* has exactly the trivial AC variant */
+
+rule (modulo E) Attestation_Request:
+   [ In( <%color, chal> ) ]
+  --[ ReceivedRequest( %color, chal ) ]->
+   [ Get_Report( %color, chal ) ]
+
+  /* has exactly the trivial AC variant */
+
+rule (modulo E) Generate_Report:
+   [
+   !System_Init( k, S_TCB ), Get_Report( %color, chal ),
+   !ColoredTable( %color, h_encl )
+   ]
+  --[ Signed( %color, chal, h(S_TCB), h_encl ) ]->
+   [
+   Out( <<%color, chal, h(S_TCB), h_encl>, 
+         sign(<%color, chal, h(S_TCB), h_encl>, k)>
+   )
+   ]
+
+  /* has exactly the trivial AC variant */
+
+rule (modulo E) Verify_Signature:
+   [ In( <report_data, sig> ), !Pk( pk_prv ) ]
+  --[ Verified( report_data, verify(sig, report_data, pk_prv), pk_prv ) ]->
+   [ ]
+
+  /*
+  rule (modulo AC) Verify_Signature:
+     [ In( <report_data, sig> ), !Pk( pk_prv ) ]
+    --[ Verified( report_data, z, pk_prv ) ]->
+     [ ]
+    variants (modulo AC)
+    1. pk_prv
+             = pk_prv.5
+       report_data
+             = report_data.5
+       sig   = sig.5
+       z     = verify(sig.5, report_data.5, pk_prv.5)
+    
+    2. pk_prv
+             = pk(x.5)
+       report_data
+             = x.6
+       sig   = sign(x.6, x.5)
+       z     = true
+  */
+
+lemma signature_check:
+  all-traces
+  "∀ color chal h_tcb h_encl pk_prv #j.
+    ((Verified( <color, chal, h_tcb, h_encl>, true, pk_prv ) @ #j) ∧
+     (¬(color = %1))) ⇒
+    (∃ #i. (Signed( color, chal, h_tcb, h_encl ) @ #i) ∧ (#i < #j))"
+/*
+guarded formula characterizing all counter-examples:
+"∃ color chal h_tcb h_encl pk_prv #j.
+  (Verified( <color, chal, h_tcb, h_encl>, true, pk_prv ) @ #j)
+ ∧
+  (¬(color = %1)) ∧
+  (∀ #i. (Signed( color, chal, h_tcb, h_encl ) @ #i) ⇒ ¬(#i < #j))"
+*/
+by sorry
+
+lemma tcb_code_check:
+  all-traces
+  "∀ color chal h_tcb h_encl pk_prv #j.
+    (Verified( <color, chal, h_tcb, h_encl>, true, pk_prv ) @ #j) ⇒
+    (∃ #i sk_prv h_tcb_exp.
+      ((TCB_Install( sk_prv, h_tcb_exp ) @ #i) ∧ (h_tcb = h_tcb_exp)) ∧
+      (#i < #j))"
+/*
+guarded formula characterizing all counter-examples:
+"∃ color chal h_tcb h_encl pk_prv #j.
+  (Verified( <color, chal, h_tcb, h_encl>, true, pk_prv ) @ #j)
+ ∧
+  ∀ #i sk_prv h_tcb_exp.
+   (TCB_Install( sk_prv, h_tcb_exp ) @ #i) ∧ (h_tcb = h_tcb_exp)
+  ⇒
+   ¬(#i < #j)"
+*/
+by sorry
+
+lemma encl_code_check:
+  all-traces
+  "∀ color chal h_tcb h_encl pk_prv #j.
+    ((Verified( <color, chal, h_tcb, h_encl>, true, pk_prv ) @ #j) ∧
+     (¬(color = %1))) ⇒
+    (∃ s_encl_exp #i.
+      ((Encl_Install( s_encl_exp, color ) @ #i) ∧ (h_encl = h(s_encl_exp))) ∧
+      (#i < #j))"
+/*
+guarded formula characterizing all counter-examples:
+"∃ color chal h_tcb h_encl pk_prv #j.
+  (Verified( <color, chal, h_tcb, h_encl>, true, pk_prv ) @ #j)
+ ∧
+  (¬(color = %1)) ∧
+  (∀ s_encl_exp #i.
+    (Encl_Install( s_encl_exp, color ) @ #i) ∧ (h_encl = h(s_encl_exp))
+   ⇒
+    ¬(#i < #j))"
+*/
+by sorry
+
+lemma key_secrecy:
+  all-traces "∀ k #i. (SecretKey( k ) @ #i) ⇒ (¬(∃ #j. K( k ) @ #j))"
+/*
+guarded formula characterizing all counter-examples:
+"∃ k #i. (SecretKey( k ) @ #i) ∧ ∃ #j. (K( k ) @ #j)"
+*/
+simplify
+by solve( !KU( ~sk_prv ) @ #vk )
+
+lemma freshness:
+  all-traces
+  "∀ color chal h_tcb h_encl pk_prv #j.
+    (Verified( <color, chal, h_tcb, h_encl>, true, pk_prv ) @ #j) ⇒
+    (∃ vrf_chal #i.
+      ((ReceivedRequest( color, vrf_chal ) @ #i) ∧ (chal = vrf_chal)) ∧
+      (#i < #j))"
+/*
+guarded formula characterizing all counter-examples:
+"∃ color chal h_tcb h_encl pk_prv #j.
+  (Verified( <color, chal, h_tcb, h_encl>, true, pk_prv ) @ #j)
+ ∧
+  ∀ vrf_chal #i.
+   (ReceivedRequest( color, vrf_chal ) @ #i) ∧ (chal = vrf_chal)
+  ⇒
+   ¬(#i < #j)"
+*/
+by sorry
+
+/* All wellformedness checks were successful. */
+
+/*
+Generated from:
+Tamarin version 1.12.0
+Maude version 3.5.1
+Git revision: 82780bbaf3328a45f624ddb41e51bf75425f851c (with uncommited changes), branch: master
+Compiled at: 2026-03-07 14:22:39.174278293 UTC
+*/
+
+end
+
+==============================================================================
+summary of summaries:
+
+analyzed: prism_attestation.spthy
+
+  processing time: 0.41s
+  
+  signature_check (all-traces): analysis incomplete (1 steps)
+  tcb_code_check (all-traces): analysis incomplete (1 steps)
+  encl_code_check (all-traces): analysis incomplete (1 steps)
+  key_secrecy (all-traces): verified (2 steps)
+  freshness (all-traces): analysis incomplete (1 steps)
+
+==============================================================================
+     629,194,072 bytes allocated in the heap
+      39,032,464 bytes copied during GC
+       4,809,640 bytes maximum residency (9 sample(s))
+         441,728 bytes maximum slop
+             169 MiB total memory in use (0 MiB lost due to fragmentation)
+
+                                     Tot time (elapsed)  Avg pause  Max pause
+  Gen  0        56 colls,    56 par    0.184s   0.056s     0.0010s    0.0025s
+  Gen  1         9 colls,     8 par    0.188s   0.027s     0.0030s    0.0056s
+
+  Parallel GC work balance: 37.53% (serial 0%, perfect 100%)
+
+  TASKS: 65 (1 bound, 64 peak workers (64 total), using -N31)
+
+  SPARKS: 280 (135 converted, 0 overflowed, 0 dud, 34 GC'd, 111 fizzled)
+
+  INIT    time    0.017s  (  0.010s elapsed)
+  MUT     time    0.821s  (  0.364s elapsed)
+  GC      time    0.372s  (  0.083s elapsed)
+  EXIT    time    0.014s  (  0.004s elapsed)
+  Total   time    1.224s  (  0.461s elapsed)
+
+  Alloc rate    766,179,544 bytes per MUT second
+
+  Productivity  67.1% of total user, 79.0% of total elapsed
+

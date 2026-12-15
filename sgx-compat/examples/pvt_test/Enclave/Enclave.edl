@@ -1,0 +1,15 @@
+/* Enclave.edl — PVT temporal safety test */
+
+enclave {
+    trusted {
+        public void ecall_pvt_test(void);
+        public void ecall_t6_test(void);
+        public void ecall_cap_intr_test(void);
+        public void ecall_size_sweep(void);
+        public void ecall_ccsettype_probe(void);
+    };
+
+    untrusted {
+        void print_message([string, in] const char *str);
+    };
+};

@@ -1,0 +1,32 @@
+sgx_create_enclave: loaded at 0x41400000 (align=22, sz=0x400000, filesz=0x1670)
+sgx_create_enclave: ioctl CREATE (uaddr=0x41400000, sz=0x303000, relocs_off=0x14c0, relocs_sz=0xc8, text_vma=0x1000, pvt_slots=0)
+sgx_create_enclave: loaded at 0x41800000 (align=22, sz=0x400000, filesz=0x1670)
+sgx_create_enclave: ioctl CREATE (uaddr=0x41800000, sz=0x303000, relocs_off=0x14c0, relocs_sz=0xc8, text_vma=0x1000, pvt_slots=0)
+A: eid=163840 region 0x41400000 (+0x400000)   B: eid=196608 region 0x41800000
+[enclave] secret written, hue capability handed to host
+
+[0] ecall_set_secret(A) -> 0x0, leaked cap 0x41401800
+    PASS A wrote its secret and leaked a hue capability
+
+[1] host reads A's memory through its own mapping (hue-less capability)
+    PASS SIGBUS (HAM denial)
+
+[2] host uses the leaked hue capability while A is idle
+    PASS SIGBUS (HAM denial)
+
+[3] enclave A reads enclave B's memory through a host pointer
+    -> 0x4
+    PASS denied (HMM caught the cross-enclave access)
+
+[4] A's secret intact after the attempts
+    PASS secret intact, A still usable after the caught fault
+
+[5] destroy A (HMM scrubs the region and retires hue A; kernel unmaps it), then host uses the leaked capability
+    PASS SIGSEGV (no mapping)
+
+[6] enclave B still works
+[enclave] secret written, hue capability handed to host
+    PASS B runs normally after A's destruction
+
+=== ALL PASS ===
+app exit=0

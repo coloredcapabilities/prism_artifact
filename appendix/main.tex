@@ -1,0 +1,21 @@
+% Standalone NDSS artifact appendix. Build with: make   (runs pdflatex twice)
+% NDSS limit: 2 pages. For the camera-ready, drop this wrapper and \input
+% appendix.tex after \clearpage at the end of the paper (see the demo/ folder
+% in the official ndss_ae_package.zip).
+\documentclass[conference]{IEEEtran}
+\pagestyle{plain}
+\usepackage{url}
+\usepackage{hyperref}
+\usepackage{tcolorbox}   % the scope note in appendix.tex; add to the paper preamble for the camera-ready
+
+% Uncomment after notification with ONLY the badges that were awarded
+% (options: available, functional, reproduced). The badge PDFs are in this
+% directory already.
+% \usepackage[available,functional,reproduced]{ndssbadges}
+
+\begin{document}
+\title{Artifact Appendix: PRISM: Lightweight Enclave Isolation with Prismatic Capabilities}
+\author{\IEEEauthorblockN{Merve Gülmez, Adam Caulfield, Håkan Englund, N. Asokan, Thomas Nyman}}
+\maketitle
+\input{appendix}
+\end{document}

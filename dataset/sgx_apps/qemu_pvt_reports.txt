@@ -1,0 +1,8 @@
+# "[pvt] REPORT" lines printed by the trusted runtime at the end of each main ECALL.
+# Produced inside the artifact Docker image (QEMU guest), 2026-12-09, by utils_script/run_sgx_apps.sh.
+# peak_live = maximum simultaneously live temporally-tracked heap objects; slots = the 2^15-1 identifier bound;
+# untracked = allocations that fell back to a plain hue capability; total_alloc/total_free = cumulative counters.
+crypto_sha256    [pvt] REPORT peak_live=1 live_now=1 untracked=0 total_alloc=2 total_free=1 swept_caps=0 slots=32767 sweeps=0
+crypto_aescbc    [pvt] REPORT peak_live=4 live_now=4 untracked=0 total_alloc=7 total_free=3 swept_caps=0 slots=32767 sweeps=0
+kmeans_100k_k2   [pvt] REPORT peak_live=9 live_now=1 untracked=0 total_alloc=9 total_free=8 swept_caps=0 slots=32767 sweeps=0
+sqlite_select1   [pvt] REPORT peak_live=230 live_now=0 untracked=0 total_alloc=58297 total_free=58297 swept_caps=184 slots=32767 sweeps=1

@@ -1,0 +1,31 @@
+sgx_create_enclave: loaded at 0x41400000 (align=22, sz=0x400000, filesz=0x1770)
+sgx_create_enclave: ioctl CREATE (uaddr=0x41400000, sz=0x302000, relocs_off=0x1518, relocs_sz=0x140, text_vma=0x1000, pvt_slots=0)
+Enclave created (eid=98304)
+[1] ecall_benign (expect SGX_SUCCESS)
+[enclave] benign ecall completed
+    -> SGX_SUCCESS (0x0)
+    PASS
+[2] ecall_fault (expect ENCLAVE_LOST = fault caught by HMM)
+[enclave] fault ecall: about to make an out-of-bounds access
+    -> SGX_ERROR_ENCLAVE_LOST (fault caught) (0x4)
+    PASS (in-enclave fault contained, host survived)
+[3] ecall_benign again (expect SGX_SUCCESS = enclave reusable)
+[enclave] benign ecall completed
+    -> SGX_SUCCESS (0x0)
+    PASS
+[4] ecall_touch(off=0x200000) before unmap (expect SGX_SUCCESS)
+[enclave] touch ok
+    -> SGX_SUCCESS (0x0)
+    PASS
+[5] host mprotect(enclave page 0x41600000, PROT_NONE) -> 0; ecall_touch (expect ENCLAVE_LOST = page fault caught by HMM)
+    -> SGX_ERROR_ENCLAVE_LOST (fault caught) (0x4)
+    PASS (OS-induced page fault contained by HMM, host survived)
+[6] host restores protection (mprotect RW -> 0); ecall_touch (expect ENCLAVE_LOST: revoked PTE is not lazily refilled)
+    -> SGX_ERROR_ENCLAVE_LOST (fault caught) (0x4)
+    PASS (page stays revoked until the OS remaps it explicitly)
+[7] ecall_benign again (expect SGX_SUCCESS)
+[enclave] benign ecall completed
+    -> SGX_SUCCESS (0x0)
+    PASS
+Enclave destroyed
+=== ALL PASS ===

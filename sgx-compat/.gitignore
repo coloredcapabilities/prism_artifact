@@ -1,0 +1,93 @@
+# ============================================================
+# Build artifacts (object files, static libs, shared objects)
+# ============================================================
+*.o
+*.a
+*.so
+*.so.*
+*.signed.so
+*.dylib
+
+# Existing explicit build outputs (kept for grep-clarity)
+trts/lib/libenclave_rt.a
+trts/build/
+examples/TrustFL/enclave_dlmalloc.o
+examples/TrustFL/enclave.so
+examples/sgx-kmeans/enclave_malloc.o
+examples/sgx-kmeans/Enclave_kmeans.o
+
+# ============================================================
+# Example app binaries
+# ============================================================
+examples/CryptoEnclave/crypto_app
+examples/CryptoEnclave/crypto_enclave.so
+examples/SGX_SQLite/sqllite_app
+examples/SGX_SQLite/sqllite_enclave.so
+examples/pvt_test/pvt_test
+examples/pvt_test/enclave.so
+examples/sgx-kmeans/enclave.signed.so
+examples/*/*_app
+examples/*/*_enclave.so
+
+# ============================================================
+# Generated code / stubs
+# ============================================================
+examples/*/Generated/
+
+# ============================================================
+# Editor / merge-tool leftovers
+# ============================================================
+*.bak
+*.og
+*.orig
+*.mine
+*.old
+*.rej
+*.swp
+*.swo
+*~
+.#*
+\#*\#
+
+# ============================================================
+# Logs and status files
+# ============================================================
+*.log
+build.log
+test_*_status.txt
+
+# ============================================================
+# Python cache
+# ============================================================
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+.pytest_cache/
+
+# ============================================================
+# IDE / tool state
+# ============================================================
+.vscode/
+.idea/
+.claude/
+*.iml
+
+# ============================================================
+# Runtime / dataset outputs
+# ============================================================
+examples/TrustFL/Parameter/
+examples/TrustFL/Training/*.ubyte
+examples/TrustFL/Training/*-ubyte
+examples/TrustFL/Training/*.idx*-ubyte
+examples/TrustFL/test_standalone.cpp
+examples/TrustFL/test_standalone_stubs.cpp
+
+# ============================================================
+# SQL test inputs / build side-effects
+# ============================================================
+examples/SGX_SQLite/*.sql
+# select1.sql is the E1 workload that utils_script/run_sgx_apps.sh copies to the guest: keep it tracked
+!examples/SGX_SQLite/select1.sql
+
+

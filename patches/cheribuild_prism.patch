@@ -1,0 +1,31 @@
+diff --git a/pycheribuild/projects/cross/nginx.py b/pycheribuild/projects/cross/nginx.py
+index cf02f8a2..46ea4875 100644
+--- a/pycheribuild/projects/cross/nginx.py
++++ b/pycheribuild/projects/cross/nginx.py
+@@ -98,10 +98,8 @@ class BuildNginx(CrossCompileAutotoolsProject):
+             self.LDFLAGS.append("-v")
+             self.configure_args.extend(
+                 [
+-                    "--crossbuild=FreeBSD:12.0-CURRENT:mips",
+                     "--with-cc-opt=" + self.commandline_to_str(self.default_compiler_flags),
+-                    "--with-ld-opt=" + self.commandline_to_str(self.default_ldflags),
+-                    "--sysroot=" + str(self.sdk_sysroot),
++                    "--with-ld-opt=" + self.commandline_to_str(self.default_ldflags)
+                 ]
+             )
+             self.configure_environment["CC_TEST_FLAGS"] = self.commandline_to_str(self.default_compiler_flags)
+diff --git a/pycheribuild/projects/cross/sqlite.py b/pycheribuild/projects/cross/sqlite.py
+index 60c855de..2696ee50 100644
+--- a/pycheribuild/projects/cross/sqlite.py
++++ b/pycheribuild/projects/cross/sqlite.py
+@@ -50,6 +50,10 @@ class BuildSQLite(CrossCompileAutotoolsProject):
+         self.configure_args.append("--disable-amalgamation")
+         self.configure_args.append("--disable-load-extension")
+         self.cross_warning_flags.append("-Wno-error=cheri-capability-misuse")
++        # TODO(temp): stale on the unified-stack-coloring branch; coloring
++        # mode/epoch is now environment-driven, not a -f flag. Disabled to test.
++        # self.cross_warning_flags.append("-fcheristackcolor-epoch-stub")
++        self.LDFLAGS.append("-lcheri")
+ 
+         if self.target_info.is_freebsd():
+             self.configure_args.append("--disable-editline")

@@ -1,0 +1,9 @@
+INFO: watch_tohost 1, tohost_addr = 0x80001000, fromhost_addr = 0x0
+12: top.soc_top.method start (tohost 80001000, fromhost 0)
+100: top.soc_top.corew_proc.method start: startpc 1000, tohostAddr 0, fromhostAddr 0
+101: top.soc_top.corew_proc.method start: startpc 1000, tohostAddr 80001000, fromhostAddr 0
+instret:475  PC:0x1ff5dfbfff80180040000000080100010  instr:0x00053583  iType:Ld    [doCommitTrap]       3890
+instret:498  PC:0x1ff5dfbfff80180040000000080100014  instr:0x00b53423  iType:St    [doCommitTrap]       4175
+instret:524  PC:0x1ff5d0000000000000000000080001144  instr:0x0006b703  iType:Ld    [doCommitTrap]       4254
+instret:547  PC:0x1ff5d0000000000000000000080001148  instr:0x00000073  iType:Ecall    [doCommitTrap]       4322
+4385: mmioPlatform.rl_tohost: 0x1 (= 1)

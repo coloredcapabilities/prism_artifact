@@ -1,0 +1,131 @@
+/*
+ * tee_cinvoke_texit_test.c — Bare-metal test for TEE cinvoke/texit on Toooba.
+ *
+ * Runs in M-mode (Bluesim). No output — uses tohost for pass/fail only.
+ *
+ * Tests:
+ *   1. Program TEE CAM entry via CSRs
+ *   2. Set TEE otype on code+data caps via ccsettype
+ *   3. cinvoke: activates CAM, jumps to enclave (PCC stays sealed)
+ *   4. texit: deactivates CAM, jumps to return cap
+ *   5. Verify CAM deactivated
+ *
+ * Build:
+ *   make PORT_DIR=riscv-bare-metal GFE_TARGET=P3 CHERI=1 TOOLCHAIN=LLVM \
+ *        CORE_FILES=tee_cinvoke_texit_test OUT=tee_test
+ *
+ * tohost = 1: PASS
+ * tohost = 3: FAIL (generic)
+ * tohost = 5: FAIL at step 1 (CAM program)
+ * tohost = 7: FAIL at step 2 (cap creation)
+ * tohost = 9: FAIL at step 4 (CAM not deactivated)
+ */
+
+#include <stdint.h>
+#include <cheriintrin.h>
+/* Hue lives in the top id_width bits of the 21-bit otype: with the default
+ * id_width=6 the hue h is encoded as otype h<<15 (pvt_idx 0). HAM colour CSRs
+ * take the bare hue. */
+#define TEE_OTYPE_OF(h) (((uint64_t)(h)) << 15)
+
+#define TEE_OTYPE 1
+
+/* texit instruction: .insn r 0x5b, 0, 0x7e, x2, rs1, x0 */
+#define TEXIT(rs1) ".insn r 0x5b, 0, 0x7e, x2, " rs1 ", x0\n"
+
+extern volatile uint64_t tohost;
+
+static inline void csrw_tee_cam_idx(uint64_t v)   { __asm__ volatile("csrw 0x393, %0" :: "r"(v)); }
+static inline void csrw_tee_cam_base(uint64_t v)  { __asm__ volatile("csrw 0x394, %0" :: "r"(v)); }
+static inline void csrw_tee_cam_top(uint64_t v)   { __asm__ volatile("csrw 0x395, %0" :: "r"(v)); }
+static inline void csrw_tee_cam_color(uint64_t v) { __asm__ volatile("csrw 0x396, %0" :: "r"(v)); }
+static inline uint64_t csrr_tee_cam_color(void) {
+    uint64_t v; __asm__ volatile("csrr %0, 0x396" : "=r"(v)); return v;
+}
+
+/*
+ * Enclave code — just executes texit to return via ca2 (x12).
+ */
+__attribute__((aligned(4096), naked, section(".tee_enclave")))
+void tee_enclave_code(void)
+{
+    __asm__ volatile(TEXIT("x12"));
+}
+
+__attribute__((aligned(4096), naked, section(".tee_enclave")))
+void tee_enclave_end(void)
+{
+    __asm__ volatile("nop");
+}
+
+static volatile int returned_ok = 0;
+
+__attribute__((optnone))
+int main(int argc __attribute__((unused)), char **argv __attribute__((unused)))
+{
+    /* Step 1: Program CAM entry 0 */
+    uint64_t enclave_base = (uint64_t)(uintptr_t)&tee_enclave_code;
+    uint64_t enclave_top  = (uint64_t)(uintptr_t)&tee_enclave_end;
+
+    csrw_tee_cam_idx(0);
+    csrw_tee_cam_base(enclave_base);
+    csrw_tee_cam_top(enclave_top);
+    /* CSR 0x396 encoding: [17] active, [16] valid, [15:0] color
+     * Hardware cinvoke activates color at commit time. */
+    uint64_t color_val = ((uint64_t)1 << 16) | TEE_OTYPE; /* valid=1, color=1 */
+    csrw_tee_cam_color(color_val);
+
+    uint64_t rb = csrr_tee_cam_color();
+    if (rb != color_val) {
+        tohost = 5; /* FAIL: CAM write */
+        while(1);
+    }
+
+#if __CHERI__
+    /* Step 2: Create sealed caps */
+    void *__capability pcc = __builtin_cheri_program_counter_get();
+    void *__capability code_cap = __builtin_cheri_address_set(pcc, enclave_base);
+    code_cap = __builtin_cheri_bounds_set(code_cap, enclave_top - enclave_base);
+    code_cap = __builtin_cheri_cc_set_type(code_cap, TEE_OTYPE_OF(TEE_OTYPE));
+
+    void *__capability ddc = __builtin_cheri_global_data_get();
+    void *__capability data_cap = __builtin_cheri_address_set(ddc, enclave_base);
+    data_cap = __builtin_cheri_bounds_set(data_cap, enclave_top - enclave_base);
+    data_cap = __builtin_cheri_perms_and(data_cap, ~(uint64_t)0x2); /* clear PERMIT_EXECUTE */
+    data_cap = __builtin_cheri_cc_set_type(data_cap, TEE_OTYPE_OF(TEE_OTYPE));
+
+    if (!__builtin_cheri_tag_get(code_cap) || !__builtin_cheri_tag_get(data_cap)) {
+        tohost = 7; /* FAIL: cap tag lost */
+        while(1);
+    }
+
+    /* Step 3: cinvoke → enclave → texit → return */
+    __asm__ volatile(
+        "cllc    ca2, 1f      \n"
+        "cinvoke %0, %1       \n"
+        "1:                   \n"
+        :: "C"(code_cap), "C"(data_cap)
+        : "ra", "a2", "memory"
+    );
+
+    returned_ok = 1;
+
+    /* Step 4: Verify CAM deactivated */
+    csrw_tee_cam_idx(0);
+    rb = csrr_tee_cam_color();
+    uint64_t active = (rb >> 17) & 1;
+    uint64_t valid  = (rb >> 16) & 1;
+
+    if (!returned_ok || active != 0 || valid != 1) {
+        tohost = 9; /* FAIL: CAM not deactivated */
+        while(1);
+    }
+
+    tohost = 1; /* PASS */
+    while(1);
+#else
+    tohost = 1; /* SKIP/PASS */
+    while(1);
+#endif
+    return 0;
+}
