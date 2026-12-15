@@ -1,0 +1,111 @@
+^D=== PVT Temporal Safety Test ===
+Loading enclave: ./enclave.so
+sgx_create_enclave: loaded at 0x44000000 (align=26, sz=0x4000000, filesz=0x8368)
+sgx_create_enclave: ioctl CREATE (uaddr=0x44000000, sz=0x2219000, relocs_off=0x7288, relocs_sz=0xb90, text_vma=0x1000, pvt_slots=64)
+Enclave created (eid=262144)
+Calling ecall_pvt_test...
+=== ccsettype tag probe ===
+base  otype=0x40001
+base  tag=0x1
+A pvt_idx=1 otype=0x40001
+A pvt_idx=1 tag=0x1
+  A: tag survived
+B pvt_idx=2 otype=0x40002
+B pvt_idx=2 tag=0x1
+C stripped otype=0x40000
+C stripped tag=0x1
+  C: strip to pvt_idx=0 keeps tag
+D same-otype tag=0x1
+  D: identical re-type keeps tag
+=== ccsettype probe done ===
+=== temporal malloc size sweep ===
+size=1024
+  tag=0x1
+  otype=0x40002
+  base=0x44018e00
+  length=0x400
+  write OK (tag survived stamp)
+size=4096
+  tag=0x1
+  otype=0x40003
+  base=0x44018e00
+  length=0x1000
+  write OK (tag survived stamp)
+size=65536
+  tag=0x1
+  otype=0x40004
+  base=0x44028d80
+  length=0x10000
+  write OK (tag survived stamp)
+size=262144
+  tag=0x1
+  otype=0x40005
+  base=0x44048e00
+  length=0x40000
+  write OK (tag survived stamp)
+size=524288
+  tag=0x1
+  otype=0x40006
+  base=0x44099000
+  length=0x80000
+  write OK (tag survived stamp)
+size=720000
+  tag=0x1
+  otype=0x40007
+  base=0x44129000
+  length=0xb0000
+  write OK (tag survived stamp)
+size=1048576
+  tag=0x1
+  otype=0x40008
+  base=0x441e9000
+  length=0x100000
+  write OK (tag survived stamp)
+size=2097152
+  tag=0x1
+  otype=0x40009
+  base=0x442f9000
+  length=0x200000
+  write OK (tag survived stamp)
+=== size sweep done ===
+--- t6 restore test: spinning to force interrupt ---
+t6 after spin (expect 0x5a5a5a5a)=0x5a5a5a5a
+t6 PRESERVED — resume restores t6 correctly
+--- t6 test done ---
+--- cap interrupt test: live cap held across interrupts ---
+cap tag  before=0x1
+cap tag  after=0x1
+cap base before=0x44018e00
+cap base after=0x44018e00
+cap len  before=0x40
+cap len  after=0x40
+cap addr before=0x44018e00
+cap addr after=0x44018e00
+CAP PRESERVED across interrupts — resume is clean
+--- cap interrupt test done ---
+=== malloc/free test ===
+--- auto-temporal malloc ---
+auto malloc otype=0x4000b
+auto malloc tag=0x1
+auto write/read OK
+auto free OK (slot revoked)
+malloc addr=0x44018e80
+plain write OK
+plain free OK
+--- temporal alloc/free ---
+temporal otype=0x4000d
+temporal write/read OK
+free_temporal OK
+--- revocation under reuse ---
+reuse rounds=4096
+  ok=4096
+  failed=0
+  nullret=0
+  active_after=2
+REVOCATION+REUSE OK
+--- sweep revokes stale stored cap ---
+stash tag before free=0x1
+stash tag after sweep=0x0
+SWEEP REVOKED STALE CAP OK
+=== DONE ===
+=== pvt_test complete ===

@@ -1,0 +1,70 @@
+libenclave_rt.a - CheriBSD libc/libm Runtime for Enclaves
+============================================================
+
+This archive provides real CheriBSD standard library functions for use
+inside PRISM enclaves by extracting and bundling selected object files
+from the CheriBSD purecap static libraries.
+
+CONTENTS
+--------
+- String functions: memcpy, memmove, memset, strlen, strcmp, strcpy, etc.
+- Stdio functions: snprintf, vsnprintf (no FILE* I/O)
+- Stdlib functions: strtol, atoi, qsort, bsearch, etc.
+- Math library: sin, cos, sqrt, pow, exp, log, and all standard libm functions
+- Compiler builtins: quad-precision float support (addtf3, extenddftf2, etc.)
+- Enclave stubs: minimal implementations of errno, abort, FP environment, etc.
+
+Total: 113 object files (~2.5 MB)
+
+BUILDING
+--------
+Run the extraction script to rebuild the archive:
+
+    cd $SGX_COMPAT/trts        # <repo>/sgx-compat/trts
+    ./extract_libs.sh
+
+This script:
+1. Extracts .o files from CheriBSD libc.a, libm.a, libcompiler_rt.a
+2. Compiles enclave_stubs.c (provides __error, abort, __fe_getround, etc.)
+3. Packs everything into lib/libenclave_rt.a
+
+USAGE
+-----
+In your enclave Makefile, add:
+
+    ENCLAVE_LIBS = $(SGX_COMPAT)/trts/lib/libenclave_rt.a
+
+    $(ENCLAVE_NAME).so: ...
+        $(CCC) $(ARCH) $(CFLAGS_ENC) -o $@ \
+            ... your sources ... \
+            $(ENCLAVE_LIBS)
+
+Link the archive AFTER your enclave sources. Use --whole-archive if you
+need to force inclusion of all objects:
+
+    -Wl,--whole-archive $(ENCLAVE_LIBS) -Wl,--no-whole-archive
+
+NOTES
+-----
+- The existing enclave_malloc.c is still required (provides malloc/free/calloc)
+- The hand-written enclave_math.c can be removed (libm replaces it)
+- These libraries are freestanding - no syscalls, no FILE* I/O
+- Stdio functions (snprintf) use enclave_malloc.c's heap
+- Math functions use hardware FPU (no exception handling)
+- errno is per-enclave (not thread-safe, single-threaded enclaves only)
+
+LIMITATIONS
+-----------
+- No FILE* operations (fopen, fprintf, fread, etc.) - enclaves have no filesystem
+- No networking or sockets
+- No dynamic memory beyond enclave_malloc.c's fixed heap
+- No thread-local storage (single-threaded enclaves)
+- No signal handling
+- No environment variables
+
+SOURCE LIBRARIES
+----------------
+Extracted from CheriBSD purecap SDK:
+- $CHERI_ROOT/output/sdk/sysroot-riscv64-purecap/usr/lib/libc.a
+- $CHERI_ROOT/output/sdk/sysroot-riscv64-purecap/usr/lib/libm.a
+- $CHERI_ROOT/output/sdk/sysroot-riscv64-purecap/usr/lib/libcompiler_rt.a

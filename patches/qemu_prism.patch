@@ -1,0 +1,1304 @@
+diff --git a/target/cheri-common/cheri-compressed-cap/cheri_compressed_cap_common.h b/target/cheri-common/cheri-compressed-cap/cheri_compressed_cap_common.h
+index 044926bceb..2b39c1361e 100644
+--- a/target/cheri-common/cheri-compressed-cap/cheri_compressed_cap_common.h
++++ b/target/cheri-common/cheri-compressed-cap/cheri_compressed_cap_common.h
+@@ -850,7 +850,8 @@ static inline bool _cc_N(setbounds)(_cc_cap_t* cap, _cc_length_t req_len) {
+     bool exact = _cc_N(setbounds_impl)(cap, req_len, NULL);
+     if (cap->cr_tag) {
+         // Assertions to check that we didn't break any invariants.
+-        _cc_debug_assert(!_cc_N(is_cap_sealed)(cap) && "result cannot be sealed and tagged");
++        // TEE otype caps (tee_id in [1,63]) are allowed to have bounds set
++        _cc_debug_assert((!_cc_N(is_cap_sealed)(cap) || ((_cc_N(get_otype)(cap) >> 15) >= 1 && (_cc_N(get_otype)(cap) >> 15) <= 63 && _cc_N(get_otype)(cap) < 0x1FFFFC)) && "result cannot be sealed and tagged");
+         _cc_debug_assert(((cap->_cr_top - cap->cr_base) >> _CC_ADDR_WIDTH) <= 1 &&
+                          "length must be smaller than 1 << 65");
+         _cc_debug_assert(cap->cr_base >= old_base && "cannot remain tagged if base was decreased");
+@@ -880,7 +881,8 @@ static inline bool _cc_N(checked_setbounds)(_cc_cap_t* cap, _cc_length_t req_len
+     __attribute__((unused)) _cc_length_t req_top = req_len + req_base;
+     if (cap->cr_tag) {
+         // Assertions to detect API misuse - those checks should have been performed before calling setbounds.
+-        _cc_api_requirement(!_cc_N(is_cap_sealed)(cap), "cannot be used on tagged sealed capabilities");
++        // TEE otypes are allowed (they are dereferenceable and support bounds manipulation)
++        _cc_api_requirement(!_cc_N(is_cap_sealed)(cap) || ((_cc_N(get_otype)(cap) >> 15) >= 1 && (_cc_N(get_otype)(cap) >> 15) <= 63 && _cc_N(get_otype)(cap) < 0x1FFFFC), "cannot be used on tagged sealed capabilities");
+         _cc_api_requirement(req_base >= cap->cr_base, "cannot decrease base on tagged capabilities");
+         _cc_api_requirement(req_top <= cap->_cr_top, "cannot increase top on tagged capabilities");
+         _cc_api_requirement(req_len < _CC_MAX_TOP, "requested length must be smaller than max length");
+diff --git a/target/cheri-common/cheri-helper-utils.h b/target/cheri-common/cheri-helper-utils.h
+index 78219cc974..3e84fa94d0 100644
+--- a/target/cheri-common/cheri-helper-utils.h
++++ b/target/cheri-common/cheri-helper-utils.h
+@@ -81,6 +81,9 @@ static inline void check_cap(CPUArchState *env, const cap_register_t *cr,
+                              uint32_t len, bool instavail, uintptr_t pc)
+ {
+     CheriCapExcCause cause;
++#ifdef TARGET_RISCV
++    env->tee_access_color = cap_get_otype_unsigned(cr);
++#endif
+     /*
+      * See section 5.6 in CHERI Architecture.
+      *
+@@ -96,11 +99,23 @@ static inline void check_cap(CPUArchState *env, const cap_register_t *cr,
+         // qemu_log("CAP Tag VIOLATION: ");
+         goto do_exception;
+     }
+-    if (!cap_is_unsealed(cr)) {
++    if (!cap_is_dereferenceable(cr)) {
+         cause = CapEx_SealViolation;
+         // qemu_log("CAP Seal VIOLATION: ");
+         goto do_exception;
+     }
++#ifdef TARGET_RISCV
++    /* Temporal PVT check: if pvt_idx > 0, verify allocation is live */
++    {
++        target_ulong _otype = cap_get_otype_unsigned(cr);
++        if (cap_is_temporal_otype(_otype)) {
++            if (!tee_cam_pvt_check(env, _otype)) {
++                cause = CapEx_SealViolation;
++                goto do_exception;
++            }
++        }
++    }
++#endif
+     if ((cap_get_perms(cr) & perm) != perm) {
+         if (perm & CAP_PERM_EXECUTE) {
+             cause = CapEx_PermitExecuteViolation;
+@@ -308,6 +323,9 @@ static inline QEMU_ALWAYS_INLINE target_ulong cap_check_common_reg(
+     uint32_t alignment_required, unaligned_memaccess_handler unaligned_handler)
+ {
+ #define MISSING_REQUIRED_PERM(X) ((required_perms & ~cap_get_perms(cbp)) & (X))
++#ifdef TARGET_RISCV
++    env->tee_access_color = cap_get_otype_unsigned(cbp);
++#endif
+     // The check here is a little fiddly if this is a store and a load due to
+     // priorities. For either loads or stores, permissions fault > bounds fault.
+     // But: load bounds fault > store permissions fault. So all permissions
+@@ -328,6 +346,8 @@ static inline QEMU_ALWAYS_INLINE target_ulong cap_check_common_reg(
+ #else
+     //hwaddr phys_ccp = riscv_cpu_get_phys_page_debug(env_cpu(env), env->ccp);
+     } else if (!cap_is_unsealed_with_ccp(env, cbp)) {
++        printf("error from ccp %u ", (unsigned int)cap_get_otype_unsigned(cbp));
++        fflush(stdout);
+         raise_cheri_exception_addr_wnr(env, CapEx_SealViolation, cb, addr,
+                                        !is_load);
+ #endif
+diff --git a/target/cheri-common/cheri_utils.h b/target/cheri-common/cheri_utils.h
+index 496b53c44e..625b710dc0 100644
+--- a/target/cheri-common/cheri_utils.h
++++ b/target/cheri-common/cheri_utils.h
+@@ -259,6 +259,59 @@ static inline bool cap_is_unsealed(const cap_register_t *c)
+     return otype == CAP_OTYPE_UNSEALED;
+ }
+ 
++// TEE otype range — caps with these otypes are dereferenceable when
++// their CAM entry is active (checked dynamically via tee_cam_is_color_active).
++/*
++ * TEE otype encoding (21-bit otype field):
++ *   bits[20:15] = tee_id (6 bits, values 1–63)
++ *   bits[14:0]  = pvt_idx (15 bits, 0 = plain TEE, >0 = temporal)
++ *
++ *   Plain TEE cap:  otype = tee_id << 15
++ *   Temporal cap:   otype = (tee_id << 15) | pvt_idx
++ *
++ * Hardware check on every load/store:
++ *   1. tee_id = otype >> 15
++ *   2. if tee_id ∈ [1,63] → CAM check (is PA in this TEE's region?)
++ *   3. pvt_idx = otype & 0x7FFF
++ *   4. if pvt_idx > 0 → PVT check (is allocation live?)
++ */
++#ifndef TEE_ID_SHIFT
++#define TEE_ID_SHIFT   15
++#define TEE_ID_MASK    0x3F       /* 6 bits */
++#define TEE_PVT_MASK   0x7FFF    /* 15 bits */
++#define TEE_ID_MIN     1
++#define TEE_ID_MAX     63
++#endif
++
++static inline target_ulong tee_otype_get_id(target_ulong otype)
++{
++    return (otype >> TEE_ID_SHIFT) & TEE_ID_MASK;
++}
++
++static inline target_ulong tee_otype_get_pvt_idx(target_ulong otype)
++{
++    return otype & TEE_PVT_MASK;
++}
++
++static inline bool cap_is_tee_otype(target_ulong otype)
++{
++    if (otype >= CAP_CC(MIN_RESERVED_OTYPE))
++        return false;
++    target_ulong tee_id = tee_otype_get_id(otype);
++    return tee_id >= TEE_ID_MIN && tee_id <= TEE_ID_MAX;
++}
++
++static inline bool cap_is_temporal_otype(target_ulong otype)
++{
++    return cap_is_tee_otype(otype) && tee_otype_get_pvt_idx(otype) > 0;
++}
++
++static inline bool cap_is_dereferenceable(const cap_register_t *c)
++{
++    target_ulong otype = cap_get_otype_unsigned(c);
++    return otype == CAP_OTYPE_UNSEALED || cap_is_tee_otype(otype);
++}
++
+ uintptr_t GETPC_wrapper(void);
+ bool cap_is_unsealed_with_ccp(CPUArchState *env, const cap_register_t *c);
+ // static inline bool cap_is_unsealed_with_ccp(CPUArchState *env, const cap_register_t *c)
+@@ -343,7 +396,8 @@ static inline bool cap_is_representable(const cap_register_t *c)
+ static inline void assert_valid_jump_target(const cap_register_t *target)
+ {
+     // All of these properties should have been checked in the helper:
+-    cheri_debug_assert(cap_is_unsealed(target));
++    cheri_debug_assert(cap_is_unsealed(target) ||
++                       cap_is_tee_otype(cap_get_otype_unsigned(target)));
+     cheri_debug_assert(cap_has_perms(target, CAP_PERM_EXECUTE));
+     cheri_debug_assert(target->cr_tag);
+     cheri_debug_assert(cap_cursor_in_bounds(target));
+diff --git a/target/cheri-common/cpu_cheri.h b/target/cheri-common/cpu_cheri.h
+index 53943b0208..57bb76c405 100644
+--- a/target/cheri-common/cpu_cheri.h
++++ b/target/cheri-common/cpu_cheri.h
+@@ -114,10 +114,10 @@ static inline bool cheri_in_capmode(CPUArchState *env) {
+ // Note: this function does not check the bounds of pcc!
+ static inline bool cheri_cap_perms_valid_for_exec(const cap_register_t *pcc)
+ {
+-    // When executing, PCC must be tagged, executable and unsealed (and
+-    // in-bounds).
++    // PCC must be tagged, executable, and either unsealed or a TEE otype
++    target_ulong otype = cap_get_otype_unsigned(pcc);
+     return pcc->cr_tag && cap_has_perms(pcc, CAP_PERM_EXECUTE) &&
+-           cap_is_unsealed(pcc);
++           (cap_is_unsealed(pcc) || cap_is_tee_otype(otype));
+ }
+ 
+ // Note: can't use an inline function here since TranslationBlock isn't defined
+@@ -138,7 +138,7 @@ static inline void cheri_cpu_get_tb_cpu_state(const cap_register_t *pcc,
+     if (cheri_cap_perms_valid_for_exec(pcc))
+         *cheri_flags |= TB_FLAG_CHERI_PCC_EXECUTABLE;
+ 
+-    if (pcc->cr_tag && cap_is_unsealed(pcc)) {
++    if (pcc->cr_tag && (cap_is_unsealed(pcc) || cap_is_tee_otype(cap_get_otype_unsigned(pcc)))) {
+         if (cap_has_perms(pcc, CAP_PERM_LOAD))
+             *cheri_flags |= TB_FLAG_CHERI_PCC_READABLE;
+     }
+@@ -148,7 +148,7 @@ static inline void cheri_cpu_get_tb_cpu_state(const cap_register_t *pcc,
+     if (cap_get_top_full(pcc) == CAP_MAX_TOP)
+         *cheri_flags |= TB_FLAG_CHERI_PCC_TOP_MAX;
+ 
+-    if (ddc->cr_tag && cap_is_unsealed(ddc)
++    if (ddc->cr_tag && (cap_is_unsealed(ddc) || cap_is_tee_otype(cap_get_otype_unsigned(ddc)))
+ #ifdef TARGET_AARCH64
+         && ddc->cr_bounds_valid
+ #endif
+diff --git a/target/cheri-common/op_helper_cheri_common.c b/target/cheri-common/op_helper_cheri_common.c
+index 98a248bbf9..df75ce87c3 100644
+--- a/target/cheri-common/op_helper_cheri_common.c
++++ b/target/cheri-common/op_helper_cheri_common.c
+@@ -48,6 +48,9 @@
+ 
+ #include "cheri-helper-utils.h"
+ #include "cheri_tagmem.h"
++#ifdef TARGET_RISCV
++#include "tee_cam.h"
++#endif
+ 
+ #ifndef TARGET_CHERI
+ #error "This file should only be compiled for CHERI"
+@@ -160,7 +163,8 @@ void CHERI_HELPER_IMPL(ddc_check_bounds(CPUArchState *env, target_ulong addr,
+                                         target_ulong num_bytes))
+ {
+     const cap_register_t *ddc = cheri_get_ddc(env);
+-    cheri_debug_assert(ddc->cr_tag && cap_is_unsealed(ddc) &&
++    cheri_debug_assert(ddc->cr_tag &&
++                       (cap_is_unsealed(ddc) || cap_is_tee_otype(cap_get_otype_unsigned(ddc))) &&
+                        "Should have been checked before bounds!");
+     check_cap(env, ddc, 0, addr, CHERI_EXC_REGNUM_DDC, num_bytes,
+               /*instavail=*/true, GETPC());
+@@ -374,7 +378,8 @@ void cheri_jump_and_link(CPUArchState *env, const cap_register_t *target,
+ #if CHERI_CONTROLFLOW_CHECK_AT_TARGET
+     update_target_for_jump(env, &next_pcc, cjalr_flags);
+ #else
+-    cheri_debug_assert(cap_is_unsealed(target) || cap_is_sealed_entry(target));
++    cheri_debug_assert(cap_is_unsealed(target) || cap_is_sealed_entry(target) ||
++                       cap_is_tee_otype(cap_get_otype_unsigned(target)));
+ #endif
+ 
+     if (next_pcc.cr_tag && cap_is_sealed_entry(&next_pcc)) {
+@@ -414,8 +419,9 @@ void cheri_jump_and_link(CPUArchState *env, const cap_register_t *target,
+         result._cr_cursor = link_pc;
+         assert(is_representable_cap_with_addr(&result, link_pc) &&
+                "Link addr must be representable");
+-        // The return capability should always be a sentry
+-        if (!(cjalr_flags & CJALR_DONT_MAKE_SENTRY)) {
++        // The return capability should always be a sentry (unless TEE otype)
++        if (!(cjalr_flags & CJALR_DONT_MAKE_SENTRY) &&
++            !cap_is_tee_otype(cap_get_otype_unsigned(&result))) {
+             cap_make_sealed_entry(&result);
+         }
+         update_capreg(env, link_reg, &result);
+@@ -437,12 +443,13 @@ void cheri_jump_and_link_checked(CPUArchState *env, uint32_t link_reg,
+ #if !CHERI_CONTROLFLOW_CHECK_AT_TARGET
+     if (!target->cr_tag) {
+         raise_cheri_exception(env, CapEx_TagViolation, target_reg);
+-    } else if (cap_is_sealed_with_type(target) ||
+-               (!cap_is_unsealed(target) &&
++    } else if ((cap_is_sealed_with_type(target) && !cap_is_tee_otype(cap_get_otype_unsigned(target))) ||
++               (!cap_is_unsealed(target) && !cap_is_tee_otype(cap_get_otype_unsigned(target)) &&
+                 target_addr != cap_get_cursor(target))) {
+         /*
+          * Note: "sentry" caps can be called using cjalr, but only if the
+          * immediate offset is 0, i.e. target_addr==target.address.
++         * TEE otype caps (derived from PCC inside an enclave) are also allowed.
+          */
+         raise_cheri_exception(env, CapEx_SealViolation, target_reg);
+     } else if (!cap_has_perms(target, CAP_PERM_EXECUTE)) {
+@@ -484,38 +491,129 @@ void CHERI_HELPER_IMPL(cinvoke(CPUArchState *env, uint32_t code_regnum,
+      * CInvoke: Call into a new security domain (with matching otypes)
+      */
+     if (!code_cap->cr_tag) {
++        fprintf(stderr, "cinvoke: code_cap tag=0\n");
+         raise_cheri_exception(env, CapEx_TagViolation, code_regnum);
+     } else if (!data_cap->cr_tag) {
++        fprintf(stderr, "cinvoke: data_cap tag=0\n");
+         raise_cheri_exception(env, CapEx_TagViolation, data_regnum);
+     } else if (!cap_is_sealed_with_type(code_cap)) {
++        fprintf(stderr, "cinvoke: code_cap not sealed_with_type (otype=0x%lx)\n",
++                      (unsigned long)cap_get_otype_unsigned(code_cap));
+         raise_cheri_exception(env, CapEx_SealViolation, code_regnum);
+     } else if (!cap_is_sealed_with_type(data_cap)) {
++        fprintf(stderr, "cinvoke: data_cap not sealed_with_type (otype=0x%lx)\n",
++                      (unsigned long)cap_get_otype_unsigned(data_cap));
+         raise_cheri_exception(env, CapEx_SealViolation, data_regnum);
+     } else if (cap_get_otype_unsigned(code_cap) != cap_get_otype_unsigned(data_cap) ||
+                !cap_is_sealed_with_type(code_cap)) {
++        fprintf(stderr, "cinvoke: type mismatch code=0x%lx data=0x%lx\n",
++                      (unsigned long)cap_get_otype_unsigned(code_cap),
++                      (unsigned long)cap_get_otype_unsigned(data_cap));
+         raise_cheri_exception(env, CapEx_TypeViolation, code_regnum);
+     } else if (!cap_has_perms(code_cap, CAP_PERM_CINVOKE)) {
++        fprintf(stderr, "cinvoke: code_cap no CInvoke perm (perms=0x%lx)\n",
++                      (unsigned long)cap_get_perms(code_cap));
+         raise_cheri_exception(env, CapEx_PermitCCallViolation, code_regnum);
+     } else if (!cap_has_perms(data_cap, CAP_PERM_CINVOKE)) {
++        fprintf(stderr, "cinvoke: data_cap no CInvoke perm (perms=0x%lx)\n",
++                      (unsigned long)cap_get_perms(data_cap));
+         raise_cheri_exception(env, CapEx_PermitCCallViolation, data_regnum);
+     } else if (!cap_has_perms(code_cap, CAP_PERM_EXECUTE)) {
++        fprintf(stderr, "cinvoke: code_cap no Execute perm\n");
+         raise_cheri_exception(env, CapEx_PermitExecuteViolation, code_regnum);
+     } else if (cap_has_perms(data_cap, CAP_PERM_EXECUTE)) {
++        fprintf(stderr, "cinvoke: data_cap HAS Execute perm (must not)\n");
+         raise_cheri_exception(env, CapEx_PermitExecuteViolation, data_regnum);
+     } else if (!validate_jump_target(env, code_cap, cap_get_cursor(code_cap),
+                                      code_regnum, _host_return_address)) {
++        fprintf(stderr, "cinvoke: jump target out of bounds (cursor=0x%lx base=0x%lx top=0x%lx)\n",
++                      (unsigned long)cap_get_cursor(code_cap),
++                      (unsigned long)cap_get_base(code_cap),
++                      (unsigned long)cap_get_top(code_cap));
+         raise_cheri_exception(env, CapEx_LengthViolation, code_regnum);
+     } else {
+-        // Unseal code and data cap now that the checks have succeeded.
+         cap_register_t idc = *data_cap;
+-        cap_set_unsealed(&idc);
+         cap_register_t target = *code_cap;
++#ifdef TARGET_RISCV
++        target_ulong otype = cap_get_otype_unsigned(code_cap);
++        if (cap_is_tee_otype(otype)) {
++            // TEE cinvoke: activate CAM entry for this enclave's tee_id.
++            tee_cam_activate_color(env, tee_otype_get_id(otype));
++        } else {
++            cap_set_unsealed(&idc);
++            cap_set_unsealed(&target);
++        }
++#else
++        cap_set_unsealed(&idc);
+         cap_set_unsealed(&target);
++#endif
++        // For TEE caps, both PCC and DDC stay sealed (TEE otype).
++        // Set PCC directly to bypass the unsealed assertion.
++        // DDC keeps otype so data accesses carry the enclave color.
++#ifdef TARGET_RISCV
++        if (cap_is_tee_otype(cap_get_otype_unsigned(&target))) {
++            env->pcc = target;
++            env->ddc = idc;
++            update_capreg(env, CINVOKE_DATA_REGNUM, &idc);
++#ifdef CONFIG_DEBUG_TCG
++            env->_pc_is_current = true;
++#endif
++            /* Flush TLB: CAM state changed, cached entries may be stale. */
++            tlb_flush(env_cpu(env));
++        } else {
++            update_next_pcc_for_tcg(env, &target, 0);
++            update_capreg(env, CINVOKE_DATA_REGNUM, &idc);
++        }
++#else
+         update_next_pcc_for_tcg(env, &target, 0);
+         update_capreg(env, CINVOKE_DATA_REGNUM, &idc);
++#endif
+     }
+ }
+ 
++#ifdef TARGET_RISCV
++void CHERI_HELPER_IMPL(texit(CPUArchState *env, uint32_t rs1_regnum))
++{
++    GET_HOST_RETPC();
++    /*
++     * TExit: explicit TEE domain exit.
++     * 1. Read PCC.otype to determine current enclave color
++     * 2. Deactivate CAM entries with that color
++     * 3. Jump to capability in rs1 (unseal if sentry)
++     *
++     * No global "active color" register — the color is derived from PCC.otype
++     * which the enclave's own code is running under.
++     */
++    const cap_register_t *pcc = cheri_get_recent_pcc(env);
++    target_ulong otype = cap_get_otype_unsigned(pcc);
++
++    if (!cap_is_tee_otype(otype)) {
++        fprintf(stderr, "texit: NOT in TEE domain (PCC otype=0x%lx)\n", (unsigned long)otype);
++        raise_cheri_exception(env, CapEx_SealViolation, CHERI_EXC_REGNUM_PCC);
++    }
++    //fprintf(stderr, "texit: leaving enclave color=%lu\n", (unsigned long)otype);
++
++    /* Deactivate CAM entries for this enclave's tee_id */
++    tee_cam_deactivate_color(env, tee_otype_get_id(otype));
++    tlb_flush(env_cpu(env));
++
++    /* Jump to rs1 (handles sentry unsealing) */
++    const cap_register_t *target = get_readonly_capreg(env, rs1_regnum);
++    if (!target->cr_tag) {
++        raise_cheri_exception(env, CapEx_TagViolation, rs1_regnum);
++    }
++
++    cap_register_t next_pcc = *target;
++    if (cap_is_sealed_entry(&next_pcc)) {
++        cap_unseal_entry(&next_pcc);
++    } else if (!cap_is_unsealed(&next_pcc)) {
++        raise_cheri_exception(env, CapEx_SealViolation, rs1_regnum);
++    }
++
++    update_next_pcc_for_tcg(env, &next_pcc, 0);
++}
++#endif
++
+ void CHERI_HELPER_IMPL(cmove(CPUArchState *env, uint32_t cd, uint32_t cb))
+ {
+     /*
+@@ -953,6 +1051,14 @@ void CHERI_HELPER_IMPL(candperm(CPUArchState *env, uint32_t cd, uint32_t cb,
+     const cap_register_t *cbp = get_readonly_capreg(env, cb);
+     /*
+      * CAndPerm: Restrict Permissions
++     *
++     * CherITEE relaxation: allow CAndPerm on SEALED capabilities without
++     * clearing the tag. BBL builds each enclave-visible cap by sealing with
++     * cc_set_type (which requires SW1) and then restricting permissions.
++     * The original CHERI-RISC-V rule that CAndPerm on a sealed cap must fail
++     * would force BBL to strip permissions BEFORE sealing, but that would
++     * also strip SW1 and cc_set_type would silently no-op on Toooba. We keep
++     * the tag-violation check (untagged in → untagged out is a hard rule).
+      */
+     if (!cbp->cr_tag) {
+         raise_cheri_exception_or_invalidate(env, CapEx_TagViolation, cb);
+@@ -960,6 +1066,7 @@ void CHERI_HELPER_IMPL(candperm(CPUArchState *env, uint32_t cd, uint32_t cb,
+     //else if (!cap_is_unsealed(cbp)) {
+     //    raise_cheri_exception_or_invalidate(env, CapEx_SealViolation, cb);
+     //}
++    //
+ 
+     uint32_t rt_perms = (uint32_t)rt & (CAP_PERMS_ALL);
+     uint32_t rt_uperms = ((uint32_t)rt >> CAP_UPERMS_SHFT) & CAP_UPERMS_ALL;
+@@ -1099,7 +1206,11 @@ static void do_setbounds(bool must_be_exact, CPUArchState *env, uint32_t cd,
+          */
+         if (!cbp->cr_tag) {
+             raise_cheri_exception(env, CapEx_TagViolation, cb);
+-        } else if (is_cap_sealed(cbp)) {
++        } else if (is_cap_sealed(cbp)
++#ifdef TARGET_RISCV
++                   && !cap_is_tee_otype(cap_get_otype_unsigned(cbp))
++#endif
++                   ) {
+             raise_cheri_exception(env, CapEx_SealViolation, cb);
+         } else if (!cap_is_in_bounds(cbp, cap_get_cursor(cbp), length)) {
+             raise_cheri_exception(env, CapEx_LengthViolation, cb);
+@@ -1417,24 +1528,45 @@ bool cap_is_unsealed_with_ccp(CPUArchState *env, const cap_register_t *c)
+     target_ulong ccp = env->ccp;
+     target_ulong otype = cap_get_otype_unsigned(c);
+     if (otype == CAP_OTYPE_UNSEALED)
+-       return true; 
+-       
++       return true;
++
+     if(cap_otype_is_reserved(otype)){
+         return false;
+     }
+-    //printf("cap: %p\n", c);
++
++    /* TEE otype: top 6 bits = tee_id ∈ [1,63]. */
++    if (cap_is_tee_otype(otype)) {
++        /* pvt_idx > 0 → temporal, check PVT. pvt_idx == 0 → plain, allow. */
++        if (tee_otype_get_pvt_idx(otype) > 0) {
++            return tee_cam_pvt_check(env, otype);
++        }
++        return true;
++    }
++
++    /* Non-TEE otype: check CCP bitmap */
+     uint64_t word_index = otype / 64;
+     uint64_t bit_offset = otype % 64;
+-    int mmu_idx = cpu_mmu_index(env, true);
++    int mmu_idx = (cpu_mmu_index(env, false) == PRV_M) ? PRV_M : 0;
+     uint64_t word;
+-     // Calculate the address of the bitmap word
+     target_ulong word_addr = ccp + word_index * sizeof(target_ulong);
++    /*
++     * The CCP bitmap walk is a hardware-internal access, not an access
++     * authorised by the capability being checked, so it must not inherit the
++     * TEE colour left in tee_access_color by the previous capability check.
++     * Without this, an enclave touching a PICASSO-coloured host pointer
++     * (e.g. cincoffset on a malloc'd string) right after a TLB flush fills
++     * the bitmap page with the enclave hue and the CAM denies it as a
++     * confinement escape. Walk with the neutral (unsealed) colour instead.
++     */
++    target_ulong saved_color = env->tee_access_color;
++    env->tee_access_color = CAP_OTYPE_UNSEALED;
+     void *host = probe_read(env, word_addr, sizeof(uint64_t),  0, GETPC_wrapper());
+      if (likely(host)) {
+          word = ldq_p((char *)host);
+      } else {
+         word = cpu_ld_cap_word_ra(env, word_addr, GETPC_wrapper());
+      }
++    env->tee_access_color = saved_color;
+ 
+     return !((word >> bit_offset) & 1);
+ #else
+@@ -1753,7 +1885,8 @@ void CHERI_HELPER_IMPL(raise_exception_ddc_bounds(CPUArchState *env,
+                                                      uint32_t num_bytes))
+ {
+     const cap_register_t *ddc = cheri_get_ddc(env);
+-    cheri_debug_assert(ddc->cr_tag && cap_is_unsealed(ddc) &&
++    cheri_debug_assert(ddc->cr_tag &&
++                       (cap_is_unsealed(ddc) || cap_is_tee_otype(cap_get_otype_unsigned(ddc))) &&
+                        "Should have been checked before bounds!");
+     check_cap(env, ddc, 0, addr, CHERI_EXC_REGNUM_DDC, num_bytes,
+               /*instavail=*/true, GETPC());
+diff --git a/target/riscv/cheri-archspecific.h b/target/riscv/cheri-archspecific.h
+index 37d9354886..37f629895d 100644
+--- a/target/riscv/cheri-archspecific.h
++++ b/target/riscv/cheri-archspecific.h
+@@ -43,6 +43,34 @@ static inline void QEMU_NORETURN raise_cheri_exception_impl(
+ {
+     env->last_cap_cause = cause;
+     env->last_cap_index = regnum;
++    if (cap_is_tee_otype(cap_get_otype_unsigned(&env->pcc))) {
++        fprintf(stderr, "CHERI EXCEPTION in enclave: cause=%d reg=%u addr=0x%lx pc=0x%lx\n",
++            (int)cause, regnum, (unsigned long)addr,
++            (unsigned long)env->pcc._cr_cursor);
++        fprintf(stderr, "  PCC: base=0x%lx top=0x%lx otype=0x%lx tag=%d perms=0x%lx\n",
++            (unsigned long)cap_get_base(&env->pcc),
++            (unsigned long)cap_get_top(&env->pcc),
++            (unsigned long)cap_get_otype_unsigned(&env->pcc),
++            (int)env->pcc.cr_tag,
++            (unsigned long)cap_get_perms(&env->pcc));
++        fprintf(stderr, "  DDC: base=0x%lx top=0x%lx otype=0x%lx tag=%d perms=0x%lx\n",
++            (unsigned long)cap_get_base(&env->ddc),
++            (unsigned long)cap_get_top(&env->ddc),
++            (unsigned long)cap_get_otype_unsigned(&env->ddc),
++            (int)env->ddc.cr_tag,
++            (unsigned long)cap_get_perms(&env->ddc));
++        if (regnum < 32) {
++            const cap_register_t *culprit = get_readonly_capreg(env, regnum);
++            fprintf(stderr, "  REG[%u]: base=0x%lx top=0x%lx cursor=0x%lx otype=0x%lx tag=%d perms=0x%lx\n",
++                regnum,
++                (unsigned long)cap_get_base(culprit),
++                (unsigned long)cap_get_top(culprit),
++                (unsigned long)cap_get_cursor(culprit),
++                (unsigned long)cap_get_otype_unsigned(culprit),
++                (int)culprit->cr_tag,
++                (unsigned long)cap_get_perms(culprit));
++        }
++    }
+     // Allow drop into debugger on first CHERI trap:
+     // FIXME: allow c command to work by adding another boolean flag to skip
+     // this breakpoint when GDB asks to continue
+diff --git a/target/riscv/cpu.h b/target/riscv/cpu.h
+index e62054a5bd..c946555afd 100644
+--- a/target/riscv/cpu.h
++++ b/target/riscv/cpu.h
+@@ -110,6 +110,7 @@ typedef struct CPURISCVState CPURISCVState;
+ #include "cheri-lazy-capregs-types.h"
+ #endif
+ #include "pmp.h"
++#include "tee_cam.h"
+ 
+ #define RV_VLEN_MAX 256
+ 
+@@ -155,6 +156,8 @@ struct CPURISCVState {
+     target_ulong frm;
+     target_ulong ccp;
+     target_ulong ccpt;
++    target_ulong mccp;  /* M-mode TEE bitmap pointer (written by BBL tee_color_init) */
++    target_ulong tee_access_color; /* cap color for current memory access (TEE CAM) — derived from cap.otype */
+     int counter;
+     target_ulong badaddr;
+     target_ulong guest_phys_fault_addr;
+@@ -296,6 +299,9 @@ struct CPURISCVState {
+     /* physical memory protection */
+     pmp_table_t pmp_state;
+ 
++    /* TEE CAM: post-MMU color-based access control */
++    tee_cam_table_t tee_cam_state;
++
+     /* True if in debugger mode.  */
+     bool debugger;
+ #endif
+diff --git a/target/riscv/cpu_bits.h b/target/riscv/cpu_bits.h
+index b97bc80d71..3be81814d5 100644
+--- a/target/riscv/cpu_bits.h
++++ b/target/riscv/cpu_bits.h
+@@ -367,7 +367,25 @@
+ #define CSR_SCCSR           0x9C0
+ #define CSR_MCCSR           0xBC0
+ #define CSR_CCP             0x012
+-#define CSR_CCPT             0x013
++#define CSR_CCPT            0x013
++#define CSR_MCCP            0x392  /* M-mode TEE bitmap pointer (tee_color) */
++#define CSR_TEE_CAM_IDX     0x393  /* M-mode TEE CAM: entry index select */
++#define CSR_TEE_CAM_BASE    0x394  /* M-mode TEE CAM: base PA of selected entry */
++#define CSR_TEE_CAM_TOP     0x395  /* M-mode TEE CAM: top PA of selected entry */
++#define CSR_TEE_CAM_COLOR   0x396  /* M-mode TEE CAM: color[15:0] | valid[16] */
++#define CSR_TEE_ACTIVE_COLOR 0x397 /* RW: active enclave color (set by cinvoke, cleared by texit) */
++#define CSR_TEE_CAM_PVT     0x398  /* M-mode TEE CAM: PVT base PA for selected entry */
++#define CSR_TEE_CAM_PVT_SZ  0x399  /* M-mode TEE CAM: PVT size (number of temporal otypes) */
++#define CSR_TEE_ID_WIDTH    0x39A  /* M-mode TEE: bits reserved for tee_id in 21-bit otype (R/W) */
++#define CSR_TEE_CAM_VBASE   0x39B  /* M-mode TEE CAM: enclave VIRTUAL base of
++                                    * selected entry; arms the mapping-rigidity
++                                    * check (PA - base == VA - va_base). Write
++                                    * after base/top; 0 disarms (PA-only
++                                    * regions, e.g. the HMM self-lock entry). */
++#define CSR_TEE_ID_WIDTH_U  0xCC1  /* U-mode read-only alias of TEE_ID_WIDTH.
++                                    * Custom U-RO space; NOT 0xC20 (= vector `vl`,
++                                    * whose collision hung boot when libc read it)
++                                    * and NOT 0xCC0 (= TRNG). */
+ 
+ /* See Capability Control and Status Registers (CCSRs) in CHERI ISA spec. */
+ #define XCCSR_ENABLE        0x1 /* Capability extensions enabled */
+diff --git a/target/riscv/cpu_helper.c b/target/riscv/cpu_helper.c
+index e80f799ce0..287d6759fc 100644
+--- a/target/riscv/cpu_helper.c
++++ b/target/riscv/cpu_helper.c
+@@ -1056,6 +1056,16 @@ bool riscv_cpu_tlb_fill(CPUState *cs, vaddr address, int size,
+ 
+     env->guest_phys_fault_addr = 0;
+ 
++#ifdef TARGET_CHERI
++    if (access_type == MMU_INST_FETCH) {
++        /* Ifetch has no check_cap — set color from PCC directly. */
++        env->tee_access_color = cap_get_otype_unsigned(&env->pcc);
++    }
++    /* For data accesses, tee_access_color is already set by check_cap
++     * (cheri-helper-utils.h line 85) from the base register's otype.
++     * The capability itself carries the enclave color — no override needed. */
++#endif
++
+     qemu_log_mask(CPU_LOG_MMU, "%s ad %" VADDR_PRIx " rw %d mmu_idx %d\n",
+                   __func__, address, access_type, mmu_idx);
+ 
+@@ -1146,6 +1156,21 @@ bool riscv_cpu_tlb_fill(CPUState *cs, vaddr address, int size,
+                 /* PMP has no CHERI permissions; preserve trap/clear */
+                 prot &= prot_pmp | prot_lc_preserve | prot_sc_preserve;
+             }
++            /*
++             * TEE CAM: post-MMU color-based access control, plus mapping
++             * rigidity — the guest VA is passed so the CAM can verify the OS
++             * has not permuted VA->PA inside an enclave region. Checking at
++             * TLB-fill time is sound: the predicate is a pure function of
++             * (VA page, PA page), both fixed for the lifetime of the entry,
++             * and every CAM CSR write already flushes the TLB.
++             */
++            if (ret == TRANSLATE_SUCCESS) {
++                if (!tee_cam_check_access(env, pa, address, size,
++                                          env->tee_access_color, mode,
++                                          access_type == MMU_INST_FETCH)) {
++                    ret = TRANSLATE_PMP_FAIL;
++                }
++            }
+             if (ret != TRANSLATE_SUCCESS) {
+                 /*
+                  * Guest physical address translation failed, this is a HS
+@@ -1179,6 +1204,15 @@ bool riscv_cpu_tlb_fill(CPUState *cs, vaddr address, int size,
+             /* PMP has no CHERI permissions; preserve trap/clear */
+             prot &= prot_pmp | prot_lc_preserve | prot_sc_preserve;
+         }
++
++        /* TEE CAM: post-MMU color-based access control + mapping rigidity */
++        if (ret == TRANSLATE_SUCCESS) {
++            if (!tee_cam_check_access(env, pa, address, size,
++                                      env->tee_access_color, mode,
++                                      access_type == MMU_INST_FETCH)) {
++                ret = TRANSLATE_PMP_FAIL;
++            }
++        }
+     }
+ 
+     if (ret == TRANSLATE_PMP_FAIL) {
+diff --git a/target/riscv/csr.c b/target/riscv/csr.c
+index b3efd0c108..4bd09c4df7 100644
+--- a/target/riscv/csr.c
++++ b/target/riscv/csr.c
+@@ -775,7 +775,205 @@ static int write_ccp(CPURISCVState *env, int csrno, target_ulong val)
+ }
+ 
+ 
+-/* csr_ccp read and write */
++/* CSR_MCCP — M-mode TEE bitmap pointer (written by BBL tee_color_init) */
++static int read_mccp(CPURISCVState *env, int csrno, target_ulong *val)
++{
++    *val = env->mccp;
++    return 0;
++}
++
++static int write_mccp(CPURISCVState *env, int csrno, target_ulong val)
++{
++    env->mccp = val;
++    return 0;
++}
++
++/* TEE CAM CSR handlers */
++static int read_tee_cam_idx(CPURISCVState *env, int csrno, target_ulong *val)
++{
++    *val = env->tee_cam_state.idx;
++    return 0;
++}
++
++static int write_tee_cam_idx(CPURISCVState *env, int csrno, target_ulong val)
++{
++    if (val < TEE_CAM_NUM_ENTRIES) {
++        env->tee_cam_state.idx = val;
++    }
++    return 0;
++}
++
++static int read_tee_cam_base(CPURISCVState *env, int csrno, target_ulong *val)
++{
++    uint8_t idx = env->tee_cam_state.idx;
++    *val = env->tee_cam_state.entries[idx].base;
++    return 0;
++}
++
++static int write_tee_cam_base(CPURISCVState *env, int csrno, target_ulong val)
++{
++    uint8_t idx = env->tee_cam_state.idx;
++    env->tee_cam_state.entries[idx].base = val;
++    /*
++     * Programming a region disarms the mapping-rigidity check, so a
++     * reprogrammed (or recycled) entry can never inherit a stale virtual
++     * binding from a previous tenant. The HMM re-arms it via CSR 0x39B.
++     */
++    env->tee_cam_state.entries[idx].va_base = 0;
++    env->tee_cam_state.entries[idx].va_bound = false;
++    env->tee_cam_state.entries[idx].va_bad = false;
++    tlb_flush(env_cpu(env));
++    return 0;
++}
++
++static int read_tee_cam_top(CPURISCVState *env, int csrno, target_ulong *val)
++{
++    uint8_t idx = env->tee_cam_state.idx;
++    *val = env->tee_cam_state.entries[idx].top;
++    return 0;
++}
++
++static int write_tee_cam_top(CPURISCVState *env, int csrno, target_ulong val)
++{
++    uint8_t idx = env->tee_cam_state.idx;
++    env->tee_cam_state.entries[idx].top = val;
++    tlb_flush(env_cpu(env));
++    return 0;
++}
++
++static int read_tee_cam_color(CPURISCVState *env, int csrno, target_ulong *val)
++{
++    uint8_t idx = env->tee_cam_state.idx;
++    tee_cam_entry_t *e = &env->tee_cam_state.entries[idx];
++    *val = (target_ulong)e->color | ((target_ulong)e->valid << 16) | ((target_ulong)e->active << 17);
++    return 0;
++}
++
++static int write_tee_cam_color(CPURISCVState *env, int csrno, target_ulong val)
++{
++    uint8_t idx = env->tee_cam_state.idx;
++    tee_cam_entry_t *e = &env->tee_cam_state.entries[idx];
++    e->color = val & 0xFFFF;
++    e->valid = (val >> 16) & 1;
++    e->active = (val >> 17) & 1;
++    tlb_flush(env_cpu(env));
++    return 0;
++}
++
++static int read_tee_cam_vbase(CPURISCVState *env, int csrno, target_ulong *val)
++{
++    uint8_t idx = env->tee_cam_state.idx;
++    tee_cam_entry_t *e = &env->tee_cam_state.entries[idx];
++    /* [0] va_bound (armed), [1] va_bad (armed but misaligned) */
++    *val = (target_ulong)e->va_bound | ((target_ulong)e->va_bad << 1);
++    return 0;
++}
++
++/*
++ * CSR 0x39B: enclave virtual base of the selected entry; arms the
++ * mapping-rigidity check. Requires base/top to have been written already,
++ * since the alignment test is against the region size. Writing 0 disarms.
++ */
++static int write_tee_cam_vbase(CPURISCVState *env, int csrno, target_ulong val)
++{
++    uint8_t idx = env->tee_cam_state.idx;
++    tee_cam_entry_t *e = &env->tee_cam_state.entries[idx];
++
++    if (val == 0) {
++        e->va_base = 0;
++        e->va_bound = false;
++        e->va_bad = false;
++    } else {
++        target_ulong size = e->top - e->base;
++        /*
++         * The offset identity only holds when the virtual base is naturally
++         * aligned to the region size, exactly as the physical base is. Record
++         * a violation rather than silently not checking.
++         */
++        bool aligned = size != 0 && (size & (size - 1)) == 0 &&
++                       (val & (size - 1)) == 0 && (e->base & (size - 1)) == 0;
++        e->va_base = val;
++        e->va_bound = true;
++        e->va_bad = !aligned;
++        if (!aligned) {
++            qemu_log_mask(LOG_GUEST_ERROR,
++                "TEE CAM: entry %u virtual base 0x%lx not aligned to region "
++                "size 0x%lx (base 0x%lx) — entry will deny all access\n",
++                (unsigned)idx, (unsigned long)val, (unsigned long)size,
++                (unsigned long)e->base);
++        }
++    }
++    tlb_flush(env_cpu(env));
++    return 0;
++}
++
++static int read_tee_cam_pvt(CPURISCVState *env, int csrno, target_ulong *val)
++{
++    uint8_t idx = env->tee_cam_state.idx;
++    *val = env->tee_cam_state.entries[idx].pvt_base;
++    return 0;
++}
++
++static int write_tee_cam_pvt(CPURISCVState *env, int csrno, target_ulong val)
++{
++    uint8_t idx = env->tee_cam_state.idx;
++    env->tee_cam_state.entries[idx].pvt_base = val;
++    tlb_flush(env_cpu(env));
++    return 0;
++}
++
++static int read_tee_cam_pvt_sz(CPURISCVState *env, int csrno, target_ulong *val)
++{
++    uint8_t idx = env->tee_cam_state.idx;
++    *val = (target_ulong)env->tee_cam_state.entries[idx].pvt_sz;
++    return 0;
++}
++
++static int write_tee_cam_pvt_sz(CPURISCVState *env, int csrno, target_ulong val)
++{
++    uint8_t idx = env->tee_cam_state.idx;
++    env->tee_cam_state.entries[idx].pvt_sz = (uint32_t)val;
++    return 0;
++}
++
++static int read_tee_id_width(CPURISCVState *env, int csrno, target_ulong *val)
++{
++    *val = (target_ulong)tee_id_width(&env->tee_cam_state);
++    return 0;
++}
++
++static int write_tee_id_width(CPURISCVState *env, int csrno, target_ulong val)
++{
++    uint32_t w = (uint32_t)(val & 0x7);
++    /* Clamp to [1,7]; ignore 0 to keep some tee_id bits present. */
++    if (w < TEE_ID_WIDTH_MIN) w = TEE_ID_WIDTH_DEFAULT;
++    if (w > TEE_ID_WIDTH_MAX) w = TEE_ID_WIDTH_MAX;
++    env->tee_cam_state.id_width = (uint8_t)w;
++    return 0;
++}
++
++static int read_tee_active_color(CPURISCVState *env, int csrno, target_ulong *val)
++{
++    /* Active color is now derived from PCC.otype — no separate register.
++     * This CSR is kept for backward compatibility (BBL reads it).
++     * Return 0 for unsealed PCC (not in enclave), otype for TEE caps. */
++#ifdef TARGET_CHERI
++    target_ulong otype = cap_get_otype_unsigned(&env->pcc);
++    *val = cap_is_tee_otype(otype) ? otype : 0;
++#else
++    *val = 0;
++#endif
++    return 0;
++}
++
++static int write_tee_active_color(CPURISCVState *env, int csrno, target_ulong val)
++{
++    /* No-op: active color is derived from PCC.otype, not settable. */
++    (void)val;
++    return 0;
++}
++
++/* csr_ccpt read and write */
+ static int read_ccpt(CPURISCVState *env, int csrno, target_ulong *val)
+ {
+   *val = env->ccpt;
+@@ -1433,6 +1631,12 @@ static inline bool csr_needs_asr(CPURISCVState *env, int csrno) {
+     case CSR_FRM:
+     case CSR_FCSR:
+         return false;
++    case CSR_TEE_ID_WIDTH_U:
++        /* U-mode read-only alias of the TEE id_width. Must be readable from
++         * U-mode (enclave/app) code WITHOUT the Access_System_Registers PCC
++         * permission, exactly like time/cycle — otherwise a purecap U-mode
++         * read raises CapEx_AccessSystemRegsViolation. */
++        return false;
+     default:
+         break;
+     }
+@@ -1741,8 +1945,19 @@ riscv_csr_operations csr_ops[CSR_TABLE_SIZE] = {
+     [CSR_UCCSR] =               CSR_OP_FN_RW(umode, read_ccsr, write_ccsr, "uccsr"),
+     [CSR_SCCSR] =               CSR_OP_FN_RW(smode, read_ccsr, write_ccsr, "sccsr"),
+     [CSR_MCCSR] =               CSR_OP_FN_RW(any, read_ccsr, write_ccsr, "mccsr"),
+-    [CSR_CCP] =                 CSR_OP_RW(any, ccp),
+-    [CSR_CCPT] =                 CSR_OP_RW(any, ccpt),
++    [CSR_CCP]  =                CSR_OP_RW(any, ccp),
++    [CSR_CCPT] =                CSR_OP_RW(any, ccpt),
++    [CSR_MCCP] =                CSR_OP_RW(any, mccp),
++    [CSR_TEE_CAM_IDX]   =      CSR_OP_RW(any, tee_cam_idx),
++    [CSR_TEE_CAM_BASE]  =      CSR_OP_RW(any, tee_cam_base),
++    [CSR_TEE_CAM_TOP]   =      CSR_OP_RW(any, tee_cam_top),
++    [CSR_TEE_CAM_COLOR] =      CSR_OP_RW(any, tee_cam_color),
++    [CSR_TEE_CAM_VBASE] =     CSR_OP_RW(any, tee_cam_vbase),
++    [CSR_TEE_CAM_PVT]  =      CSR_OP_RW(any, tee_cam_pvt),
++    [CSR_TEE_CAM_PVT_SZ] =    CSR_OP_RW(any, tee_cam_pvt_sz),
++    [CSR_TEE_ID_WIDTH] =      CSR_OP_RW(any, tee_id_width),
++    [CSR_TEE_ID_WIDTH_U] =    CSR_OP_R(any, tee_id_width),
++    [CSR_TEE_ACTIVE_COLOR] =   CSR_OP_RW(any, tee_active_color),
+ #endif
+ 
+     /* Physical Memory Protection */
+diff --git a/target/riscv/helper.h b/target/riscv/helper.h
+index 31fad8b2c8..54307ac2f5 100644
+--- a/target/riscv/helper.h
++++ b/target/riscv/helper.h
+@@ -61,6 +61,7 @@ DEF_HELPER_FLAGS_1(fclass_d, TCG_CALL_NO_RWG_SE, tl, i64)
+ 
+ #ifdef TARGET_CHERI
+ #include "cheri-helper-common.h"
++DEF_HELPER_2(texit, void, env, i32)
+ DEF_HELPER_4(cspecialrw, void, env, i32, i32, i32)
+ DEF_HELPER_3(auipcc, void, env, i32, tl)
+ DEF_HELPER_4(cjal, void, env, i32, tl, tl)
+diff --git a/target/riscv/insn32-cheri.decode b/target/riscv/insn32-cheri.decode
+index f33113f45e..f4c230f303 100644
+--- a/target/riscv/insn32-cheri.decode
++++ b/target/riscv/insn32-cheri.decode
+@@ -94,9 +94,11 @@ cgethigh    1111111  10111 ..... 000 ..... 1011011 @r2
+ 
+ # There is an existing @sfence_vma format with rs1+rs2 fields, but let's define a new name
+ @r_2source ....... ..... .....   ... ..... ....... %rs2 %rs1
++@r_1source ....... ..... .....   ... ..... ....... %rs1
+ 
+ ### Two operands (source1 and source2)
+ cinvoke  1111110  ..... ..... 000 00001 1011011 @r_2source
++texit    1111110  00000 ..... 000 00010 1011011 @r_1source
+ 
+ 
+ ### Instructions with 12-bit immediates:
+diff --git a/target/riscv/insn_trans/trans_cheri.c.inc b/target/riscv/insn_trans/trans_cheri.c.inc
+index 034493bdae..c7705fda9d 100644
+--- a/target/riscv/insn_trans/trans_cheri.c.inc
++++ b/target/riscv/insn_trans/trans_cheri.c.inc
+@@ -347,6 +347,17 @@ static inline bool trans_cinvoke(DisasContext *ctx, arg_cinvoke *a)
+     return true;
+ }
+ 
++static inline bool trans_texit(DisasContext *ctx, arg_texit *a)
++{
++    TCGv_i32 rs1_regnum = tcg_const_i32(a->rs1);
++    gen_helper_texit(cpu_env, rs1_regnum);
++    tcg_temp_free_i32(rs1_regnum);
++
++    lookup_and_goto_ptr(ctx);
++    ctx->base.is_jmp = DISAS_NORETURN;
++    return true;
++}
++
+ // Loads
+ static bool gen_ddc_load(DisasContext *ctx, int rd, int rs1, MemOp memop)
+ {
+diff --git a/target/riscv/meson.build b/target/riscv/meson.build
+index 454039af9f..2f63d2103c 100644
+--- a/target/riscv/meson.build
++++ b/target/riscv/meson.build
+@@ -47,6 +47,7 @@ riscv_softmmu_ss = ss.source_set()
+ riscv_softmmu_ss.add(files(
+   'arch_dump.c',
+   'pmp.c',
++  'tee_cam.c',
+   'monitor.c',
+   'machine.c'
+ ))
+diff --git a/target/riscv/tee_cam.c b/target/riscv/tee_cam.c
+new file mode 100644
+index 0000000000..289a82d180
+--- /dev/null
++++ b/target/riscv/tee_cam.c
+@@ -0,0 +1,222 @@
++/*
++ * QEMU RISC-V TEE CAM (Content Addressable Memory)
++ *
++ * Post-MMU access control for TEE enclaves using colored capabilities.
++ * Each entry associates a physical address range with a color. Accesses
++ * from capabilities whose otype does not match the entry's color are denied.
++ * M-mode (BBL) is exempt — it needs unrestricted access to measure and
++ * manage enclave memory.
++ *
++ * Copyright (c) 2025 Ericsson AB
++ */
++
++#include "qemu/osdep.h"
++#include "qemu/log.h"
++#include "cpu.h"
++#include "exec/address-spaces.h"
++
++bool tee_cam_is_color_active(CPURISCVState *env, target_ulong color)
++{
++    for (int i = 0; i < TEE_CAM_NUM_ENTRIES; i++) {
++        tee_cam_entry_t *e = &env->tee_cam_state.entries[i];
++        if (e->valid && e->active && (target_ulong)e->color == color)
++            return true;
++    }
++    return false;
++}
++
++void tee_cam_activate_color(CPURISCVState *env, target_ulong color)
++{
++    for (int i = 0; i < TEE_CAM_NUM_ENTRIES; i++) {
++        tee_cam_entry_t *e = &env->tee_cam_state.entries[i];
++        if (e->valid && (target_ulong)e->color == color) {
++            e->active = true;
++            //fprintf(stderr, "TEE CAM: ACTIVATED entry=%d color=%lu base=0x%lx top=0x%lx\n",
++            //    i, (unsigned long)color, (unsigned long)e->base, (unsigned long)e->top);
++            return;
++        }
++    }
++    fprintf(stderr, "TEE CAM: ACTIVATE FAILED — no valid entry for color=%lu\n", (unsigned long)color);
++}
++
++void tee_cam_deactivate_color(CPURISCVState *env, target_ulong color)
++{
++    for (int i = 0; i < TEE_CAM_NUM_ENTRIES; i++) {
++        tee_cam_entry_t *e = &env->tee_cam_state.entries[i];
++        if (e->valid && (target_ulong)e->color == color) {
++            e->active = false;
++            //fprintf(stderr, "TEE CAM: DEACTIVATED entry=%d color=%lu\n",
++            //    i, (unsigned long)color);
++        }
++    }
++}
++
++bool tee_cam_check_access(CPURISCVState *env, target_ulong addr,
++                          target_ulong vaddr,
++                          target_ulong size, target_ulong cap_color,
++                          target_ulong mode, bool is_ifetch)
++{
++    /* M-mode is always exempt (BBL needs full access) */
++    if (mode == PRV_M) {
++        return true;
++    }
++
++    /*
++     * Extract tee_id from the top id_width bits of the otype (CSR-configurable).
++     * Unsealed / reserved otypes (>= 0x1FFFFC) and application otypes carry
++     * tee_id 0. As in the hardware (TeeCam.bsv doCheckAccess), a non-hue
++     * access is NOT exempt: if its physical page lies in a valid HAM region it
++     * is denied (colour 0 never equals a hue), which is what keeps the host
++     * and the OS out of enclave memory. Only M-mode (above) is exempt.
++     */
++    tee_cam_table_t *tbl = &env->tee_cam_state;
++    target_ulong tee_id = 0;
++    if (cap_color < 0x1FFFFC) {
++        tee_id = tee_get_id(tbl, cap_color);
++        if (tee_id > tee_id_mask(tbl)) {
++            tee_id = 0;
++        }
++    }
++    bool is_tee = (tee_id != 0);
++
++    for (int i = 0; i < TEE_CAM_NUM_ENTRIES; i++) {
++        tee_cam_entry_t *e = &env->tee_cam_state.entries[i];
++        if (!e->valid) {
++            continue;
++        }
++        if (addr >= e->base && addr < e->top) {
++            if (!e->active) {
++                fprintf(stderr, "TEE CAM: DENIED (inactive) PA=0x%lx tee_id=%lu entry=%d %s\n",
++                    (unsigned long)addr, (unsigned long)tee_id, i,
++                    is_ifetch ? "IFETCH" : "DATA");
++                return false;
++            }
++            if ((target_ulong)e->color != tee_id) {
++                fprintf(stderr, "TEE CAM: DENIED (color mismatch) PA=0x%lx tee_id=%lu entry_color=%u entry=%d\n",
++                    (unsigned long)addr, (unsigned long)tee_id,
++                    (unsigned)e->color, i);
++                return false;
++            }
++            /*
++             * Mapping rigidity. The virtual base was armed with a misaligned
++             * value, so the invariant is not enforceable — fail closed. The
++             * HMM rejects such a region at creation; this is the backstop.
++             */
++            if (e->va_bad) {
++                fprintf(stderr, "TEE CAM: DENIED (misaligned va_base 0x%lx) PA=0x%lx entry=%d\n",
++                    (unsigned long)e->va_base, (unsigned long)addr, i);
++                return false;
++            }
++            /*
++             * Require PA - base == VA - va_base, i.e. the OS may not permute
++             * the VA->PA mapping within the region. Compared at full width
++             * here; Toooba performs the equivalent masked compare of the low
++             * log2(pages) bits, which coincides for the naturally-aligned
++             * regions the HMM enforces (it differs only for a virtual alias a
++             * whole region-size away, which capability bounds already
++             * exclude). This model is therefore never more permissive than
++             * the hardware.
++             */
++            if (e->va_bound && (addr - e->base) != (vaddr - e->va_base)) {
++                fprintf(stderr, "TEE CAM: DENIED (remapped) VA=0x%lx PA=0x%lx "
++                    "expected PA=0x%lx entry=%d %s\n",
++                    (unsigned long)vaddr, (unsigned long)addr,
++                    (unsigned long)(e->base + (vaddr - e->va_base)), i,
++                    is_ifetch ? "IFETCH" : "DATA");
++                return false;
++            }
++            return true;
++        }
++    }
++
++    /* No CAM entry covers this PA: ordinary memory, allowed for non-hue
++     * capabilities; a hue capability may not escape its region (confinement). */
++    if (!is_tee) {
++        return true;
++    }
++    fprintf(stderr, "TEE CAM: DENIED (confinement) PA=0x%lx tee_id=%lu otype=0x%lx %s\n",
++        (unsigned long)addr, (unsigned long)tee_id, (unsigned long)cap_color,
++        is_ifetch ? "IFETCH" : "DATA");
++    return false;
++}
++
++bool tee_cam_pvt_check(CPURISCVState *env, target_ulong cap_color)
++{
++    /*
++     * PVT temporal safety check.
++     *
++     * Encoding: otype = (tee_id << 15) | pvt_idx
++     * pvt_idx > 0 means temporal allocation.
++     * Bitmap index = pvt_idx - 1 (slot 0 is unused, pvt_idx 1 = bit 0).
++     */
++    if (cap_color >= 0x1FFFFC) {
++        return true;
++    }
++    tee_cam_table_t *tbl = &env->tee_cam_state;
++    target_ulong tee_id = tee_get_id(tbl, cap_color);
++    target_ulong pvt_idx = tee_get_pvt_idx(tbl, cap_color);
++
++    if (pvt_idx == 0) {
++        return true;  /* Plain TEE cap, no temporal check */
++    }
++
++    uint32_t bit_idx = (uint32_t)(pvt_idx - 1);
++
++    /* Find the CAM entry for this TEE ID */
++    for (int i = 0; i < TEE_CAM_NUM_ENTRIES; i++) {
++        tee_cam_entry_t *e = &env->tee_cam_state.entries[i];
++        if (!e->valid || !e->active) {
++            continue;
++        }
++        if ((target_ulong)e->color != tee_id) {
++            continue;
++        }
++        if (e->pvt_base == 0 || e->pvt_sz == 0) {
++            return true;  /* No PVT configured — allow */
++        }
++        if (bit_idx >= e->pvt_sz) {
++            fprintf(stderr, "TEE PVT: DENIED — pvt_idx=%lu >= pvt_sz=%u\n",
++                (unsigned long)pvt_idx, e->pvt_sz);
++            return false;
++        }
++
++        /* Read PVT bitmap bit. CSR 0x398 now holds the USER VA (matches
++         * Toooba's ObjIdTLB expectation and the enclave-software address).
++         * Translate VA → PA via the CPU's MMU before reading.
++         *
++         * Convention: bit=0 → live, bit=1 → revoked (use-after-free) */
++        uint32_t byte_off = bit_idx / 8;
++        uint32_t bit_off = bit_idx % 8;
++        target_ulong pvt_vaddr = e->pvt_base + byte_off;
++
++        CPUState *cs = env_cpu(env);
++        hwaddr pvt_paddr = riscv_cpu_get_phys_page_debug(cs,
++                              pvt_vaddr & TARGET_PAGE_MASK);
++        if (pvt_paddr == -1) {
++            fprintf(stderr, "TEE PVT: VA translate failed for VA=0x%lx\n",
++                (unsigned long)pvt_vaddr);
++            return false;
++        }
++        pvt_paddr |= (pvt_vaddr & ~TARGET_PAGE_MASK);
++
++        uint8_t pvt_byte = 0;
++        MemTxResult res = address_space_read(&address_space_memory, pvt_paddr,
++                                             MEMTXATTRS_UNSPECIFIED,
++                                             &pvt_byte, 1);
++        if (res != MEMTX_OK) {
++            fprintf(stderr, "TEE PVT: read failed at PA=0x%lx (VA=0x%lx)\n",
++                (unsigned long)pvt_paddr, (unsigned long)pvt_vaddr);
++            return false;
++        }
++
++        if ((pvt_byte >> bit_off) & 1) {
++            fprintf(stderr, "TEE PVT: USE-AFTER-FREE! tee_id=%lu pvt_idx=%lu\n",
++                    (unsigned long)tee_id, (unsigned long)pvt_idx);
++            return false;
++        }
++
++        return true;  /* Bit is clear — allocation is live */
++    }
++
++    return true;
++}
+diff --git a/target/riscv/tee_cam.h b/target/riscv/tee_cam.h
+new file mode 100644
+index 0000000000..b2e2fe7c61
+--- /dev/null
++++ b/target/riscv/tee_cam.h
+@@ -0,0 +1,119 @@
++/*
++ * QEMU RISC-V TEE CAM (Content Addressable Memory)
++ *
++ * Post-MMU access control for TEE enclaves using colored capabilities.
++ * Modeled after PMP but keyed on capability color (otype) rather than
++ * privilege level.
++ *
++ * Copyright (c) 2025 Ericsson AB
++ */
++
++#ifndef RISCV_TEE_CAM_H
++#define RISCV_TEE_CAM_H
++
++#define TEE_CAM_NUM_ENTRIES 64
++
++typedef struct {
++    target_ulong base;
++    target_ulong top;
++    target_ulong va_base;    /* enclave VIRTUAL base of the region (0x39B) */
++    target_ulong pvt_base;   /* PA of PVT bitmap for temporal safety */
++    uint32_t     pvt_sz;     /* number of temporal otypes (bits in PVT) */
++    uint16_t color;
++    bool valid;
++    bool active;
++    bool va_bound;           /* enforce mapping rigidity on this region */
++    bool va_bad;             /* armed but va_base misaligned → deny all */
++} tee_cam_entry_t;
++
++/* TEE otype bit-field encoding (CSR-configurable via CSR_TEE_ID_WIDTH):
++ *   otype = (tee_id << pvt_bits) | pvt_idx
++ *   pvt_bits = TEE_OTYPE_BITS (21) - id_width
++ *   tee_id  = otype >> pvt_bits              (id_width bits at top)
++ *   pvt_idx = otype & ((1 << pvt_bits) - 1)  (remaining low bits)
++ *
++ *   PVT bit = pvt_base[(pvt_idx-1) / 8] >> ((pvt_idx-1) % 8) & 1
++ *   Bit=0 → live, Bit=1 → revoked (use-after-free)
++ *
++ * Default id_width = 6, giving tee_id ∈ [1,63], pvt_idx ∈ [0, 0x7FFF].
++ * Application otypes have tee_id == 0 (guaranteed non-TEE).
++ */
++#define TEE_OTYPE_BITS 21
++#define TEE_ID_WIDTH_DEFAULT 6
++#define TEE_ID_WIDTH_MIN     1
++#define TEE_ID_WIDTH_MAX     7
++
++typedef struct {
++    tee_cam_entry_t entries[TEE_CAM_NUM_ENTRIES];
++    uint8_t idx;    /* currently selected entry (via CSR_TEE_CAM_IDX) */
++    uint8_t id_width; /* bits reserved for tee_id (CSR_TEE_ID_WIDTH), default 6 */
++} tee_cam_table_t;
++
++/* Runtime accessors: read the current id_width from the CAM state. */
++static inline uint32_t tee_id_width(const tee_cam_table_t *tbl) {
++    return tbl->id_width ? tbl->id_width : TEE_ID_WIDTH_DEFAULT;
++}
++static inline uint32_t tee_pvt_bits(const tee_cam_table_t *tbl) {
++    return TEE_OTYPE_BITS - tee_id_width(tbl);
++}
++static inline target_ulong tee_id_mask(const tee_cam_table_t *tbl) {
++    return ((target_ulong)1 << tee_id_width(tbl)) - 1;
++}
++static inline target_ulong tee_pvt_mask(const tee_cam_table_t *tbl) {
++    return ((target_ulong)1 << tee_pvt_bits(tbl)) - 1;
++}
++static inline target_ulong tee_get_id(const tee_cam_table_t *tbl, target_ulong otype) {
++    return (otype >> tee_pvt_bits(tbl)) & tee_id_mask(tbl);
++}
++static inline target_ulong tee_get_pvt_idx(const tee_cam_table_t *tbl, target_ulong otype) {
++    return otype & tee_pvt_mask(tbl);
++}
++
++/*
++ * Check if a color has an active CAM entry.
++ */
++bool tee_cam_is_color_active(CPURISCVState *env, target_ulong color);
++
++/*
++ * Activate the first valid CAM entry matching the given color.
++ */
++void tee_cam_activate_color(CPURISCVState *env, target_ulong color);
++
++/*
++ * Deactivate all CAM entries matching the given color.
++ */
++void tee_cam_deactivate_color(CPURISCVState *env, target_ulong color);
++
++/*
++ * Check whether an access to physical address @addr with capability color
++ * @cap_color is permitted by the TEE CAM.
++ *
++ * Returns true if access is allowed, false if denied.
++ * M-mode accesses always return true (BBL is exempt).
++ *
++ * @vaddr:    the pre-translation virtual address of the same access. Used by
++ *            the mapping-rigidity check on va_bound entries, which requires
++ *                addr - base == vaddr - va_base
++ *            Region ownership alone does not bind an enclave VA to its
++ *            intended physical page: without this, an OS that controls the
++ *            page tables can permute the mapping *inside* the enclave's own
++ *            region (all accesses still land on an in-color PA, carry the
++ *            color, and satisfy the capability's VA bounds), aliasing enclave
++ *            objects and substituting enclave code pages.
++ * @is_ifetch: true for instruction fetch (triggers domain-exit detection)
++ */
++bool tee_cam_check_access(CPURISCVState *env, target_ulong addr,
++                          target_ulong vaddr,
++                          target_ulong size, target_ulong cap_color,
++                          target_ulong mode, bool is_ifetch);
++
++/*
++ * If the cap's otype >= TEE_PVT_OTYPE_BASE, it's a temporal allocation.
++ * Look up the PVT bitmap for the owning enclave. If the bit is 1 (revoked),
++ * the access is denied — use-after-free caught by hardware.
++ *
++ * Returns true if access is allowed, false if revoked.
++ */
++bool tee_cam_pvt_check(CPURISCVState *env, target_ulong cap_color);
++
++#endif

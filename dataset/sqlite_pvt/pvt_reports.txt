@@ -1,0 +1,7 @@
+select1: [pvt] REPORT peak_live=230 live_now=0 untracked=0 total_alloc=58297 total_free=58297 swept_caps=184 slots=32767 sweeps=1Info: SQLite SGX enclave successfully returned.
+select2: [pvt] REPORT peak_live=130 live_now=0 untracked=0 total_alloc=9384 total_free=9384 swept_caps=0 slots=32767 sweeps=0Info: SQLite SGX enclave successfully returned.
+select3: [pvt] REPORT peak_live=199 live_now=0 untracked=0 total_alloc=101373 total_free=101373 swept_caps=489 slots=32767 sweeps=3Info: SQLite SGX enclave successfully returned.
+ib_1_0: [pvt] REPORT peak_live=1308 live_now=0 untracked=0 total_alloc=740835 total_free=740835 swept_caps=30147 slots=32767 sweeps=22Info: SQLite SGX enclave successfully returned.
+ib_10_0: [pvt] REPORT peak_live=1482 live_now=0 untracked=0 total_alloc=829355 total_free=829355 swept_caps=38805 slots=32767 sweeps=25Info: SQLite SGX enclave successfully returned.
+ib_100_0: [pvt] REPORT peak_live=1673 live_now=0 untracked=0 total_alloc=847136 total_free=847136 swept_caps=35118 slots=32767 sweeps=26Info: SQLite SGX enclave successfully returned.
+ib_1000_0: [pvt] REPORT peak_live=1539 live_now=0 untracked=0 total_alloc=203329 total_free=203329 swept_caps=9605 slots=32767 sweeps=6Info: SQLite SGX enclave successfully returned.

@@ -1,0 +1,84 @@
+=== image built 2026-12-18, README flow ===
+=== utils_script/start_qemu.sh -d ===
+QEMU started in background (pid 18), console: /home/ubuntu/cheri/results/qemu_console.log
+Waiting for ssh on root@127.0.0.1:10003 ...
+guest up: 15.0-CURRENT
+
+=== utils_script/run_basic_test.sh ===
+sgx_create_enclave: loaded at 0x41400000 (align=22, sz=0x400000, filesz=0x53a8)
+sgx_create_enclave: ioctl CREATE (uaddr=0x41400000, sz=0x316000, relocs_off=0x4c00, relocs_sz=0x500, text_vma=0x1000, pvt_slots=0)
+Enclave created (eid=32768)
+
+[1] ecall_benign (expect SGX_SUCCESS)
+[enclave] benign ecall completed
+    -> SGX_SUCCESS (0x0)
+    PASS
+
+[2] ecall_fault (expect ENCLAVE_LOST = fault caught by HMM)
+[enclave] fault ecall: about to make an out-of-bounds access
+    -> SGX_ERROR_ENCLAVE_LOST (fault caught) (0x4)
+    PASS (in-enclave fault contained, host survived)
+
+[3] ecall_benign again (expect SGX_SUCCESS = enclave reusable)
+[enclave] benign ecall completed
+    -> SGX_SUCCESS (0x0)
+    PASS
+
+[4] ecall_touch(off=0x200000) before unmap (expect SGX_SUCCESS)
+[enclave] touch ok
+    -> SGX_SUCCESS (0x0)
+    PASS
+
+[5] host mprotect(enclave page 0x41600000, PROT_NONE) -> 0; ecall_touch (expect ENCLAVE_LOST = page fault caught by HMM)
+    -> SGX_ERROR_ENCLAVE_LOST (fault caught) (0x4)
+    PASS (OS-induced page fault contained by HMM, host survived)
+
+[6] host restores protection (mprotect RW -> 0); ecall_touch (expect ENCLAVE_LOST: revoked PTE is not lazily refilled)
+    -> SGX_ERROR_ENCLAVE_LOST (fault caught) (0x4)
+    PASS (page stays revoked until the OS remaps it explicitly)
+
+[7] ecall_benign again (expect SGX_SUCCESS)
+[enclave] benign ecall completed
+    -> SGX_SUCCESS (0x0)
+    PASS
+
+Enclave destroyed
+=== ALL PASS ===
+app exit=0
+BASIC TEST: PASS
+exit=0
+
+=== ~/rtl/run_tee_rtl_tests.sh ~/rtl_tests (PRISM core) ===
+test                       result tohost / note
+tee_after_branch           PASS   tohost=1
+tee_b2b                    PASS   tohost=1
+tee_branch                 PASS   tohost=1
+tee_cinvoke_texit          PASS   tohost=1
+tee_cjalr_link             PASS   tohost=1
+tee_color_switch           PASS   tohost=1
+tee_compute                PASS   tohost=1
+tee_csr_readback           PASS   tohost=1
+tee_epoch_exhaust          PASS   tohost=1
+tee_ham_active_cost_cc     PASS   host loop through PICASSO-coloured cap = 25096 cycles, through plain cap = 25096 cycles (no HAM involved)
+tee_ham_active_cost        PASS   loop in enclave (hue active) = 33265 cycles, same loop as host (no hue) = 25096 cycles
+tee_ham_active_cost_eo     PASS   loop in enclave (hue active) = 25102 cycles, same loop as host (no hue) = 25096 cycles
+tee_ham_active_cost_ld     PASS   loop in enclave (hue active) = 25039 cycles, same loop as host (no hue) = 25030 cycles
+tee_ham_active_cost_sp     PASS   loop in enclave (hue active) = 25106 cycles, same loop as host (no hue) = 25096 cycles
+tee_ham_active_cost_st     PASS   loop in enclave (hue active) = 25039 cycles, same loop as host (no hue) = 25030 cycles
+tee_heavy_mem              PASS   tohost=1
+tee_ld_after               PASS   tohost=1
+tee_max_cam                PASS   tohost=1
+tee_mixed_access           PASS   tohost=1
+tee_mmode_bypass           PASS   tohost=1
+tee_multi_enclave          PASS   tohost=1
+tee_ocall_loop             PASS   tohost=1
+tee_pressure               PASS   tohost=1
+tee_rapid                  PASS   tohost=1
+tee_redirect_stress        PASS   tohost=1
+tee_smode_conf             PASS   tohost=1
+tee_store_burst            PASS   tohost=1
+tee_transition_cycles      PASS   cinvoke+texit round trip = 55 cycles/iter, plain cjalr+cret call = 12 cycles/iter
+tee_umode_conf             PASS   tohost=1
+SUMMARY: 29 passed, 0 failed, core=exe_HW_sim_prism
+exit=0
+=== DONE Fri 18 Dec 2026 06:44:08 PM UTC ===

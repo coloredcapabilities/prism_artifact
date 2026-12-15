@@ -1,0 +1,49 @@
+# PRISM artifact: everything shipped (sources, patches, prebuilt bare-metal
+# ELFs under rtl_tests/, reference logs under dataset/) is tracked. Only
+# build products and host-side run output are ignored.
+
+# Experiment output written by utils_script/ (RESULTS_DIR defaults to ~/cheri/results)
+results/
+
+# Python
+__pycache__/
+*.pyc
+
+# LaTeX build files of the appendix (the PDF itself is tracked)
+appendix/*.aux
+appendix/*.log
+appendix/*.out
+appendix/*.toc
+appendix/*.bbl
+appendix/*.blg
+appendix/*.fls
+appendix/*.fdb_latexmk
+appendix/*.synctex.gz
+
+# Compiled runtime / enclave binaries if someone builds sgx-compat in place
+# (sgx-compat/.gitignore covers the per-example outputs in detail)
+*.o
+*.a
+*.so
+*.so.*
+*.signed.so
+
+# Editors and OS
+*.swp
+*.swo
+*~
+.DS_Store
+.vscode/
+.idea/
+
+# Docker build logs and scratch files
+docker_build*.log
+*.tmp
+
+# Intel SGX SampleEnclave test signing key copied with the examples; not used by
+# any PRISM build step (there is no sgx_sign), so keep key files out of the repo
+*_private.pem
+
+# prebuilt tarball for Dockerfile.prebuilt (a release asset, not tracked)
+*.tar.zst
+*.tar.zst.sha256

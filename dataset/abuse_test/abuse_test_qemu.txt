@@ -1,0 +1,38 @@
+=== HMM/kernel robustness test for /dev/tee ===
+Enclave: ./abuse_enclave.so
+
+[1] size not a page multiple (3 pages + 1 byte) -> expect failure
+    -> ioctl failed (errno=22, Invalid argument) : PASS
+[2] enclave too small (2 pages) -> expect failure
+    -> ioctl failed (errno=1, Operation not permitted) : PASS
+[3] cap_relocs_size not multiple of 40 -> expect failure
+    -> ioctl failed (errno=1, Operation not permitted) : PASS
+[4] relocs table outside measured code pages -> expect failure
+    -> ioctl failed (errno=1, Operation not permitted) : PASS
+[5] relocs entry destination outside region -> expect failure
+    -> ioctl failed (errno=1, Operation not permitted) : PASS
+[6] relocs entry target out of bounds -> expect failure
+    -> ioctl failed (errno=1, Operation not permitted) : PASS
+[7] relocs destination not 16-byte aligned -> expect failure
+    -> ioctl failed (errno=1, Operation not permitted) : PASS
+[8] tic_static_size = ~0ULL (huge) -> expect handled gracefully
+    -> ioctl failed (errno=1, Operation not permitted) : PASS
+[9] GEN_ATT abuse cases
+    [9a] GEN_ATT on fresh fd (no enclave) with otype 0 -> expect failure
+        -> failed (errno=22, Invalid argument) : PASS
+    [9b] Create valid enclave via sgx_create_enclave
+        -> enclave created (eid=131072, fd=3)
+    [9c] GEN_ATT with wrong otype (otype ^ (1<<15)) -> expect failure
+        -> failed (errno=22, Invalid argument) : PASS
+    [9d] GEN_ATT with wrong otype (otype + 1) -> expect failure
+        -> failed (errno=22, Invalid argument) : PASS
+    [9e] GEN_ATT with correct otype -> expect success
+        -> succeeded, signature non-zero : PASS
+[10] Double create on same fd -> expect EBUSY
+    -> ioctl failed with EBUSY (errno=16, Device busy) : PASS
+[11] Create valid enclave and call ecall_benign -> expect SGX_SUCCESS
+[enclave] benign ecall completed
+    -> enclave created, ecall succeeded, enclave destroyed : PASS
+
+=== ALL PASS ===
+app exit=0

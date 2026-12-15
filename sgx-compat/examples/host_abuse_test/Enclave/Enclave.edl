@@ -1,0 +1,16 @@
+/* Enclave.edl — Host abuse test enclave interface */
+
+enclave {
+    trusted {
+        /* Simple ECALL that returns success */
+        public void ecall_simple(void);
+
+        /* ECALL that makes an OCALL */
+        public void ecall_with_ocall(uint64_t value, [out] uint64_t *out);
+    };
+
+    untrusted {
+        /* OCALL that returns the value XOR'd */
+        void ocall_ping(uint64_t value, [out] uint64_t *result);
+    };
+};

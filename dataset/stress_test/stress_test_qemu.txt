@@ -1,0 +1,28 @@
+=== PRISM stress test ===
+Enclave: ./stress_enclave.so
+Duration: 60 seconds
+created A (eid=32768) B (eid=65536)
+Phase 1: stress loop (A and B)...
+rounds=435 ecalls=1740 ocalls=6960 intr_resumes=891
+rounds=735 ecalls=2940 ocalls=11760 intr_resumes=1864
+rounds=949 ecalls=3796 ocalls=15184 intr_resumes=2722
+rounds=1081 ecalls=4324 ocalls=17296 intr_resumes=3709
+rounds=1308 ecalls=5232 ocalls=20928 intr_resumes=4718
+rounds=1526 ecalls=6104 ocalls=24416 intr_resumes=5735
+rounds=1728 ecalls=6912 ocalls=27648 intr_resumes=6725
+rounds=1882 ecalls=7528 ocalls=30112 intr_resumes=7743
+rounds=2025 ecalls=8100 ocalls=32400 intr_resumes=8767
+rounds=2103 ecalls=8412 ocalls=33648 intr_resumes=9765
+rounds=2283 ecalls=9132 ocalls=36528 intr_resumes=10783
+rounds=2458 ecalls=9832 ocalls=39328 intr_resumes=11797
+Phase 1 complete: rounds=2458
+Phase 2: destroy A, create C, stress with B and C...
+created C (eid=98304)
+Phase 2 complete: rounds=614
+rounds=3072
+ecalls=12288
+ocalls=49152
+intr_resumes=14616
+failures=0
+=== ALL PASS ===
+app exit=0

@@ -1,0 +1,103 @@
+# PRISM Bluesim experiment image: cycle-accurate Bluespec simulation of the
+# three CHERI-Toooba cores of Table II (baseline, PICASSO, PRISM) for the
+# MiBench cycle-overhead comparison (Bluespec_simulation.md). Independent of
+# the main image (no CheriBSD/QEMU); build time ~3 h, ~25 GB free needed while
+# building, ~2 GB final image.
+#
+# Each core is a checkout/patch step on the same Toooba clone and is built
+# into a differently named simulator binary exported as SIM_BASELINE,
+# SIM_PICASSO and SIM_PRISM so the scripts never guess.
+FROM ubuntu:focal
+
+ENV TZ=UTC
+ARG DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y locales && locale-gen en_US.UTF-8 && rm -rf /var/lib/apt/lists/*
+ENV LANG=en_US.UTF-8 LANGUAGE=en_US.UTF-8 LC_ALL=en_US.UTF-8
+
+RUN apt-get update && apt-get install -y \
+    curl wget git vim build-essential unzip pkg-config tzdata python3 python3-pip \
+    autoconf automake cmake ninja-build zlib1g-dev libtcl8.6 libelf-dev bc sudo \
+    && rm -rf /var/lib/apt/lists/*
+RUN pip3 install pyyaml
+
+ARG USERNAME=ubuntu
+ARG USER_UID=1000
+ARG USER_GID=$USER_UID
+RUN adduser --uid $USER_UID --disabled-password $USERNAME && \
+    echo "$USERNAME ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/no-passwd && \
+    chmod 0440 /etc/sudoers.d/no-passwd
+USER $USERNAME
+WORKDIR /home/$USERNAME
+
+# Bluespec compiler (release tarball) + bsc-contrib libraries.
+ADD --chown=$USERNAME:$USERNAME https://github.com/B-Lang-org/bsc/releases/download/2024.07/bsc-2024.07-ubuntu-20.04.tar.gz ./
+RUN tar xzf bsc-2024.07-ubuntu-20.04.tar.gz && rm bsc-2024.07-ubuntu-20.04.tar.gz
+ENV PATH="$PATH:/home/$USERNAME/bsc-2024.07-ubuntu-20.04/bin/"
+RUN git clone https://github.com/B-Lang-org/bsc-contrib.git && \
+    cd bsc-contrib && git checkout 17e029843cefb3421913d630b2984a1591d2cb8c && \
+    make PREFIX=/home/$USERNAME/bsc-2024.07-ubuntu-20.04/
+
+RUN mkdir -p /home/$USERNAME/cheri
+WORKDIR /home/$USERNAME/cheri
+
+# PICASSO's CHERI-Toooba fork. Its history contains the upstream CHERI-Toooba
+# commit a8299cfc01896 that both PICASSO and PRISM build on, so the baseline
+# core is built from that commit of the same clone.
+RUN git clone https://github.com/coloredcapabilities/colored-toooba.git Toooba && \
+    cd Toooba && git checkout -q a8299cfc01896 && git submodule update --init --recursive
+ENV TOOOBA_ROOT=/home/$USERNAME/cheri/Toooba
+# Python 3.8 compatibility fix in the Toooba test runner (from the PICASSO artifact).
+RUN sed -i 's/if len (argv \[j:\]) != 0 and isdecimal (argv \[j\]):/if len (argv [j:]) != 0 and argv[j].isdecimal():/; s/if len(argv\[j:\]) != 0 and isdecimal (argv\[j\]):/if len(argv[j:]) != 0 and argv[j].isdecimal():/' \
+    $TOOOBA_ROOT/Tests/Run_regression.py $TOOOBA_ROOT/Tests/Run_benchmarks.py 2>/dev/null || true
+
+WORKDIR $TOOOBA_ROOT/builds/RV64ACDFIMSUxCHERI_Toooba_bluesim
+
+# 1) CHERI-Toooba baseline
+RUN make compile && make simulator && \
+    cp exe_HW_sim exe_HW_sim_baseline && cp exe_HW_sim.so exe_HW_sim_baseline.so
+ENV SIM_BASELINE=$TOOOBA_ROOT/builds/RV64ACDFIMSUxCHERI_Toooba_bluesim/exe_HW_sim_baseline
+
+# 2) PICASSO (coloured capabilities): the published colored-toooba commit and
+# its colored-cheri-cap-lib submodule (fetched explicitly: the fork's
+# .gitmodules points at a private GitLab URL).
+RUN cd $TOOOBA_ROOT && git checkout -q -f 912bd0a98eb09150b1cee72fbff15732102c09dd && \
+    cd $TOOOBA_ROOT/libs/cheri-cap-lib && \
+    git fetch -q https://github.com/coloredcapabilities/colored-cheri-cap-lib.git 4efb9c8879838d630acab646b20996e20dcaf8e0 && \
+    git checkout -q FETCH_HEAD
+# (git checkout -f dropped the Python 3.8 fix above; reapply it.)
+RUN sed -i 's/if len (argv \[j:\]) != 0 and isdecimal (argv \[j\]):/if len (argv [j:]) != 0 and argv[j].isdecimal():/; s/if len(argv\[j:\]) != 0 and isdecimal (argv\[j\]):/if len(argv[j:]) != 0 and argv[j].isdecimal():/' \
+    $TOOOBA_ROOT/Tests/Run_regression.py $TOOOBA_ROOT/Tests/Run_benchmarks.py 2>/dev/null || true
+# The package dependency list (.depends.mk) is only regenerated when the HPM
+# generator inputs change, so it must be removed after patching the RTL or new
+# packages (e.g. TeeCam) are never compiled.
+RUN sed -i 's/Bool verbose = True;/Bool verbose = False;/' \
+        ../../src_Core/RISCY_OOO/procs/RV64G_OOO/MemExePipeline.bsv \
+        ../../src_Core/RISCY_OOO/procs/lib/DTlb.bsv \
+        ../../src_Core/RISCY_OOO/procs/lib/SplitLSQ.bsv && \
+    rm -f .depends.mk && rm -rf build_dir/* && \
+    make compile && make simulator && \
+    cp exe_HW_sim exe_HW_sim_picasso && cp exe_HW_sim.so exe_HW_sim_picasso.so
+ENV SIM_PICASSO=$TOOOBA_ROOT/builds/RV64ACDFIMSUxCHERI_Toooba_bluesim/exe_HW_sim_picasso
+
+# 3) PRISM (HAM, hue-sealed cinvoke/texit, HMM CSRs) on top of PICASSO
+# Patches copied in at their first use so editing one keeps the layers above cached.
+COPY --chown=$USERNAME:$USERNAME ./patches /home/$USERNAME/patches
+RUN cd $TOOOBA_ROOT && git apply /home/$USERNAME/patches/toooba_prism.patch
+RUN sed -i 's/Bool verbose = True;/Bool verbose = False;/' \
+        ../../src_Core/RISCY_OOO/procs/RV64G_OOO/MemExePipeline.bsv \
+        ../../src_Core/RISCY_OOO/procs/lib/DTlb.bsv \
+        ../../src_Core/RISCY_OOO/procs/lib/SplitLSQ.bsv && \
+    rm -f .depends.mk && rm -rf build_dir/* && \
+    make compile && make simulator && \
+    cp exe_HW_sim exe_HW_sim_prism && cp exe_HW_sim.so exe_HW_sim_prism.so
+ENV SIM_PRISM=$TOOOBA_ROOT/builds/RV64ACDFIMSUxCHERI_Toooba_bluesim/exe_HW_sim_prism
+RUN make -C $TOOOBA_ROOT/Tests/elf_to_hex
+
+WORKDIR /home/$USERNAME
+COPY --chown=$USERNAME:$USERNAME ./utils_script/mibench ./bench
+# Bare-metal HAM / cinvoke / texit tests (E6): prebuilt ELFs + runner.
+COPY --chown=$USERNAME:$USERNAME ./rtl_tests ./rtl_tests
+COPY --chown=$USERNAME:$USERNAME ./utils_script/rtl_tests ./rtl
+RUN chmod +x ./rtl/*.sh ./bench/*.sh
+RUN chmod +x ./bench/*.sh ./bench/*.py
+CMD ["/bin/bash"]

@@ -1,0 +1,19 @@
+/* Enclave.edl — isolation negative tests (Sec. VI.C security properties).
+ *
+ * ecall_set_secret  : write a known pattern into enclave memory and hand the
+ *                     host a *hue* capability to it (via an [out] parameter),
+ *                     so the host can try to use a leaked enclave capability.
+ * ecall_read_host   : read one byte through a host-supplied capability (used by
+ *                     the host to make enclave A touch enclave B's memory).
+ * ecall_check_secret: verify the pattern is intact (nothing outside modified it).
+ */
+enclave {
+    trusted {
+        public void ecall_set_secret([user_check] void *leaked_slot);
+        public uint8_t ecall_read_host([user_check] const uint8_t *p);
+        public int ecall_check_secret(void);
+    };
+    untrusted {
+        void print_message([string, in] const char *str);
+    };
+};

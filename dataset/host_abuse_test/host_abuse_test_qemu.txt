@@ -1,0 +1,57 @@
+=== PRISM host abuse test ===
+Enclave: ./host_abuse_enclave.so
+
+[1] Garbage ECALL arguments
+    [1a] out-of-range ecall index (999)
+    (ret=0x1001 sig=0)
+    out-of-range index refused (SGX_ERROR_INVALID_FUNCTION) : PASS
+    [1b] NULL args pointer
+    (ret=0x544c4146 sig=0)
+    NULL args handled (fault contained) : PASS
+    [1c] args pointer into unmapped memory
+    (ret=0x544c4146 sig=0)
+    unmapped args pointer handled (fault contained) : PASS
+    [1d] args pointer into enclave memory
+    (ret=0x2 sig=0)
+    enclave-memory args block refused : PASS
+    [1e] ocall_buf pointer into enclave memory
+    (ret=0x2 sig=0)
+    enclave-memory ocall_buf refused : PASS
+    [1f] normal ECALL after abuse
+    normal ECALL works : PASS
+
+[2] Two enclaves, cross-stream and re-entrant entry
+    [2a] A parked in an OCALL, host runs B (ECALL and ECALL+OCALL) meanwhile
+    A resumed with the right OCALL result : PASS
+    B ran to completion inside A's OCALL : PASS
+    [2b] re-enter A from inside its own pending OCALL
+    (nested cinvoke: ret=0x0 sig=0; outer ECALL: status=0x0 out=correct sig=0)
+    re-entry attempt contained (no crash) : PASS
+    [2c] both enclaves work after the cross-stream tests
+    A works after test : PASS
+    B works after test : PASS
+
+[3] Destroy mid-OCALL with stale caps
+    [3a] destroy enclave C from inside its own OCALL
+    (destroy in OCALL: 0x0; outer ECALL: status=0x0 sig=34)
+    destroy inside OCALL succeeded : PASS
+    resume of the destroyed enclave contained : PASS
+    [3b] try to use stale code_cap/data_cap
+    (cinvoke returned 0x544c4146 = TEE_FAULT_MAGIC)
+    stale caps denied : PASS
+    [3c] create enclave D and verify it works
+    D works fine : PASS
+
+[4] Seeded ioctl fuzz
+    seed=0x5eed, iters=2000
+    fuzz complete: 0 faults, 0 unexpected successes
+    errno histogram (top 5): 22=1400, 25=600
+    process survived fuzz : PASS
+    unexpected successes acceptable : PASS
+    [4c] survivor enclave after fuzz
+    survivor enclave runs : PASS
+
+Summary: 18 passed, 0 failed
+colours used: 6
+=== ALL PASS ===
+app exit=0

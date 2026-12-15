@@ -1,0 +1,8 @@
+=== In-enclave Juliet detection matrix ===
+bad (vulnerable)             detected   total     
+CWE-416 use-after-free       392        392       
+
+good (benign)                clean      total     
+CWE-416                      392        392       
+
+[OK] all bad cases detected, no false positives

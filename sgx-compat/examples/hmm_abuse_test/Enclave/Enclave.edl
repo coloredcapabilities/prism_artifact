@@ -1,0 +1,14 @@
+/* Enclave.edl — HMM robustness test interface.
+ *
+ * ecall_benign : runs cleanly, returns normally (control case).
+ */
+
+enclave {
+    trusted {
+        public void ecall_benign(void);
+    };
+
+    untrusted {
+        void print_message([string, in] const char *str);
+    };
+};

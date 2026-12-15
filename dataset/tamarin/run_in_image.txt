@@ -1,0 +1,8 @@
+tamarin-prover 1.12.0, (C) David Basin, Cas Cremers, Jannik Dreier, Simon Meier, Ralf Sasse, Benedikt Schmidt, 2010-2023  maude 3.5.1
+lemma            verdict     steps    time(s)  mem(MiB)
+signature_check  verified        6       0.57       495
+tcb_code_check   verified        6       0.60       494
+encl_code_check  verified        6       0.58       495
+key_secrecy      verified        2       0.57       496
+freshness        verified        6       0.59       495
+TAMARIN: all 5 lemmas verified

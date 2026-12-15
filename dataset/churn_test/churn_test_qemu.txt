@@ -1,0 +1,99 @@
+sgx_create_enclave: measured bytes written to /root/churn_test/measured.bin (64 header + 23 pages)
+sgx_create_enclave: measurement = c0c8e8f57d5bfa94b6440088aef528ce074fc19246a72db518aa1584dd604d06
+sgx_create_enclave: measured bytes written to /root/churn_test/measured.bin (64 header + 23 pages)
+sgx_create_enclave: measurement = c0c8e8f57d5bfa94b6440088aef528ce074fc19246a72db518aa1584dd604d06
+sgx_create_enclave: measured bytes written to /root/churn_test/measured.bin (64 header + 23 pages)
+sgx_create_enclave: measurement = c0c8e8f57d5bfa94b6440088aef528ce074fc19246a72db518aa1584dd604d06
+sgx_create_enclave: measured bytes written to /root/churn_test/measured.bin (64 header + 23 pages)
+sgx_create_enclave: measurement = c0c8e8f57d5bfa94b6440088aef528ce074fc19246a72db518aa1584dd604d06
+sgx_create_enclave: measured bytes written to /root/churn_test/measured.bin (64 header + 23 pages)
+sgx_create_enclave: measurement = c0c8e8f57d5bfa94b6440088aef528ce074fc19246a72db518aa1584dd604d06
+sgx_create_enclave: measured bytes written to /root/churn_test/measured.bin (64 header + 23 pages)
+sgx_create_enclave: measurement = c0c8e8f57d5bfa94b6440088aef528ce074fc19246a72db518aa1584dd604d06
+sgx_create_enclave: measured bytes written to /root/churn_test/measured.bin (64 header + 23 pages)
+sgx_create_enclave: measurement = c0c8e8f57d5bfa94b6440088aef528ce074fc19246a72db518aa1584dd604d06
+sgx_create_enclave: measured bytes written to /root/churn_test/measured.bin (64 header + 23 pages)
+sgx_create_enclave: measurement = c0c8e8f57d5bfa94b6440088aef528ce074fc19246a72db518aa1584dd604d06
+sgx_create_enclave: measured bytes written to /root/churn_test/measured.bin (64 header + 23 pages)
+sgx_create_enclave: measurement = c0c8e8f57d5bfa94b6440088aef528ce074fc19246a72db518aa1584dd604d06
+=== PRISM churn test ===
+
+=== Phase 1: Lifecycle churn ===
+
+Creating 3 enclaves...
+  Created enclave 0 (eid=0x18000)
+  Created enclave 1 (eid=0x20000)
+  Created enclave 2 (eid=0x28000)
+    [1.1] created 3 enclaves, otypes strictly increasing, all callable : PASS
+
+Destroying in LIFO order (2, 1, 0)...
+  Destroyed enclave 2
+  Destroyed enclave 1
+  Destroyed enclave 0
+    [1.2] LIFO destroy: remaining enclaves work after each destroy : PASS
+
+Creating 3 more enclaves...
+  Created enclave 3 (eid=0x30000)
+  Created enclave 4 (eid=0x38000)
+  Created enclave 5 (eid=0x40000)
+    [1.3] created 3 more enclaves, otypes still strictly increasing : PASS
+
+Destroying in FIFO order (3, 4, 5)...
+  Destroyed enclave 3
+  Destroyed enclave 4
+  Destroyed enclave 5
+    [1.4] FIFO destroy: remaining enclaves work after each destroy : PASS
+Phase 1 complete (used 6 colours)
+
+=== Phase 2: Attestation under load ===
+Created enclave (eid=0x48000)
+ATTEST create_measurement=c0c8e8f57d5bfa94b6440088aef528ce074fc19246a72db518aa1584dd604d06
+
+Generating 500 attestation reports...
+ATTEST otype=0x48000
+ATTEST chal=683e76b68a680539bc89a8b41beefb4f93fe20de44223219dad7077769458549
+ATTEST measurement=c0c8e8f57d5bfa94b6440088aef528ce074fc19246a72db518aa1584dd604d06
+ATTEST hmm_measurement=953ee927d7bf36777fd2e1b3046511787e5ae716c9c4f48bc089af070873bac4
+ATTEST sig=d307a7edb2dce17641e8303eeca83e1c51909d58f51b027bf3af5ab8489e3ca529e477ca382f81117dd08add69313e0bac14cb0b90e8d1d6e7bbfc57ccd59307
+ATTEST pubkey=d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a
+ATTEST otype=0x48000
+ATTEST chal=3edb2f3e8a5ab5983abee67d85cbe4aa63fc2f3af25db20baf746b1f159ca21a
+ATTEST measurement=c0c8e8f57d5bfa94b6440088aef528ce074fc19246a72db518aa1584dd604d06
+ATTEST hmm_measurement=953ee927d7bf36777fd2e1b3046511787e5ae716c9c4f48bc089af070873bac4
+ATTEST sig=0116715a997ecf8b60a1a1dc4b78492be63cecaec9e0ddf94ae366c4d1c6759ef9d931c9f9df035074e5c89baf4e303433e6a0fbbaebf028df792a5a2d671b03
+ATTEST pubkey=d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a
+ATTEST otype=0x48000
+ATTEST chal=31c4f8b59f8dfecc6425baa9fa591d17ed95d341dc570b0edf95a4718fc436f5
+ATTEST measurement=c0c8e8f57d5bfa94b6440088aef528ce074fc19246a72db518aa1584dd604d06
+ATTEST hmm_measurement=953ee927d7bf36777fd2e1b3046511787e5ae716c9c4f48bc089af070873bac4
+ATTEST sig=f04a11d28894e4c2095526bfe328dfa3ead68f9c887facd9201e6f55eae21a838e67bf048ea86f3d2ec6f1b5a82cdbbcc792de76f6460f5fc6c296774a2ee407
+ATTEST pubkey=d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a
+Generated 500 reports in 23.970 seconds (20.9 reports/s)
+    [2.1] all 500 reports succeeded : PASS
+    [2.2] measurement and hmm_measurement identical across all reports : PASS
+    [2.3] all signatures unique (no two equal) : PASS
+Phase 2 complete (used 1 colour)
+
+=== Phase 3: Stale state ===
+Created enclave 1 (eid=0x50000)
+Destroyed enclave 1
+Created enclave 2 (eid=0x58000)
+    [3.1] GEN_ATT with old otype on new fd -> EINVAL : PASS
+    [3.2] cinvoke with stale caps -> denied (signal or TEE_FAULT_MAGIC) : PASS
+    (cinvoke returned 0x544c4146 = TEE_FAULT_MAGIC, a1=0xc)
+    [3.3] new enclave still works after stale tests : PASS
+Phase 3 complete (used 1 colour)
+
+Summary: 10 passed, 0 failed
+=== ALL PASS ===
+app exit=0
+VERIFY Ed25519 self-test (RFC 8032 test vector 1) : PASS
+VERIFY reports found in the guest log : PASS (3 reports)
+VERIFY HMM public key is the documented key : PASS (d75a980182b10ab7...)
+VERIFY measurement == SHA-256 of the dumped measured bytes : PASS (c0c8e8f57d5bfa94...)
+VERIFY Ed25519 signature verifies for every report : PASS (3 reports, 1 enclave otypes)
+VERIFY report with a flipped challenge bit does not verify : PASS
+VERIFY report rebound to another otype does not verify : PASS
+VERIFY HMM measurement == SHA-256 of the firmware [_ftext, __stop___cap_relocs) : PASS (56376 bytes, 953ee927d7bf3677...)
+VERIFY summary: 8 passed, 0 failed
+VERIFY: ALL PASS

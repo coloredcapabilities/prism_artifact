@@ -1,0 +1,148 @@
+# PRISM artifact image, fast path: the same image as ./Dockerfile (same paths,
+# environment variables and experiments) in ~20 minutes instead of ~8 hours.
+#
+# Only the two slow, PICASSO-derived parts come prebuilt, from one tarball
+# (~0.7 GB) copied out of an image built with ./Dockerfile and validated with
+# the README flow:
+#   cheri/output/sdk                       CHERI LLVM/clang + sysroot (CHERI-QEMU, debug files and
+#                                          LLVM developer tools removed)
+#   cheri/output/cheribsd-riscv64-purecap.img, .../rootfs-riscv64-purecap/boot/kernel
+#                                          CheriBSD guest with /dev/tee, gdb, ssh key; debug
+#                                          symbols (usr/lib/debug, kernel.full), the base-system
+#                                          test suite (usr/tests) and the unused second kernel
+#                                          (boot/kernel.CHERI-QEMU) removed
+#   cheri/cheribsd/tests_programs/ccc      cross-compiler wrapper used by the example Makefiles
+#   cheri/Toooba (without build_dir)       the three Bluesim cores of Table II + Tests/
+#   .ssh/id_ed25519{,.pub}                 throwaway key the disk image accepts
+# Everything PRISM-specific that runs at user level or below the OS is still
+# built here from the pinned sources + ./patches: CHERI-QEMU with the HAM/CAM/PVT
+# model, the HMM firmware (BBL), the SGX-compatible runtime and every example.
+# ./Dockerfile remains the full from-source build.
+#
+#   docker build --network=host -f Dockerfile.prebuilt -t prism .
+#
+# Build time: ~15 min on 16 cores (0.7 GB download); image ~8.6 GB on disk.
+
+FROM ubuntu:focal
+
+ENV TZ=UTC
+ARG DEBIAN_FRONTEND=noninteractive
+
+# Runtime libraries of the prebuilt QEMU guest tooling and Bluesim cores, the
+# QEMU build dependencies, and what the scripts use (bc, time, ssh, samba).
+# libbz2-dev ... texinfo are optional libraries QEMU's configure picks up; this is
+# the package set the guest boot was validated with.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    locales curl wget ca-certificates gnupg git vim build-essential pkg-config tzdata \
+    python3 python3-setuptools python3-yaml ninja-build flex bison zlib1g-dev \
+    libglib2.0-dev libpixman-1-dev libattr1-dev libcap-ng-dev bc time sudo \
+    openssh-client samba libtcl8.6 zstd autoconf automake libtool \
+    libbz2-dev libzstd-dev libncurses-dev libssl-dev libelf-dev libarchive-dev texinfo \
+    && locale-gen en_US.UTF-8 && rm -rf /var/lib/apt/lists/*
+
+ENV LANG=en_US.UTF-8 LANGUAGE=en_US.UTF-8 LC_ALL=en_US.UTF-8
+
+ARG USERNAME=ubuntu
+ARG USER_UID=1000
+ARG USER_GID=$USER_UID
+RUN adduser --uid $USER_UID --disabled-password $USERNAME && \
+    echo "$USERNAME ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/no-passwd && \
+    chmod 0440 /etc/sudoers.d/no-passwd
+USER $USERNAME
+WORKDIR /home/$USERNAME
+
+# Bluespec runtime (bluetcl / bluesim.tcl run the prebuilt Bluesim cores).
+ADD --chown=$USERNAME:$USERNAME https://github.com/B-Lang-org/bsc/releases/download/2024.07/bsc-2024.07-ubuntu-20.04.tar.gz ./
+RUN tar xzf bsc-2024.07-ubuntu-20.04.tar.gz && rm bsc-2024.07-ubuntu-20.04.tar.gz
+ENV PATH="$PATH:/home/$USERNAME/bsc-2024.07-ubuntu-20.04/bin/"
+
+# Prebuilt binaries: downloaded, checked and unpacked in one step so the
+# archive itself never reaches a layer.
+ARG PREBUILT_URL=https://github.com/coloredcapabilities/prism_artifact/releases/download/v1.0/prism-prebuilt.tar.zst
+ARG PREBUILT_SHA256=44760d944c25da58da05773d5d2eb86a43b408c6ba06a6b257557eb53a34c3c0
+RUN curl -fL --retry 5 -o /tmp/prebuilt.tar.zst "$PREBUILT_URL" && \
+    echo "$PREBUILT_SHA256  /tmp/prebuilt.tar.zst" | sha256sum -c - && \
+    zstd -dc /tmp/prebuilt.tar.zst | tar -xf - -C /home/$USERNAME && \
+    rm /tmp/prebuilt.tar.zst && chmod 700 /home/$USERNAME/.ssh
+
+ENV CHERI_ROOT=/home/$USERNAME/cheri
+ENV TOOOBA_ROOT=$CHERI_ROOT/Toooba
+ENV SIM_BASELINE=$TOOOBA_ROOT/builds/RV64ACDFIMSUxCHERI_Toooba_bluesim/exe_HW_sim_baseline
+ENV SIM_PICASSO=$TOOOBA_ROOT/builds/RV64ACDFIMSUxCHERI_Toooba_bluesim/exe_HW_sim_picasso
+ENV SIM_PRISM=$TOOOBA_ROOT/builds/RV64ACDFIMSUxCHERI_Toooba_bluesim/exe_HW_sim_prism
+WORKDIR $CHERI_ROOT
+
+COPY --chown=$USERNAME:$USERNAME ./patches /home/$USERNAME/patches
+
+# cheribuild (builds QEMU and BBL below; start_qemu.sh boots the guest with it).
+RUN git init -q cheribuild && cd cheribuild && \
+    git remote add origin https://github.com/CTSRD-CHERI/cheribuild.git && \
+    git fetch -q --depth 1 origin d81c47ad751519c0b9ef27c092bc04002aeabd5f && \
+    git checkout -q FETCH_HEAD && \
+    git apply /home/$USERNAME/patches/cheribuild_prism.patch
+
+# CHERI-QEMU with the PRISM model (HAM, hue-sealed cinvoke/texit, EPVT,
+# mapping rigidity, HMM CSRs), from source; installed into output/sdk/bin.
+# Only the riscv64cheri system emulator is built. Host compiler is clang 18
+# (gcc 9/12 on focal miscompile CHERI-QEMU's capability emulation, see
+# ./Dockerfile); it is installed, used and removed in this one step, as are
+# the QEMU source and build trees (the change is patches/qemu_prism.patch).
+# clang-18 needs its recommended packages: built with a --no-install-recommends
+# clang-18, CHERI-QEMU fails to boot the guest (/sbin/init dies with an
+# in-address-space security exception).
+# sudo keeps the proxy variables Docker passes to builds behind a proxy.
+USER root
+RUN wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | apt-key add - && \
+    echo "deb http://apt.llvm.org/focal/ llvm-toolchain-focal-18 main" > /etc/apt/sources.list.d/llvm-18.list && \
+    apt-get update && apt-get install -y clang-18 lld-18 && \
+    sudo -u $USERNAME -H --preserve-env=http_proxy,https_proxy,no_proxy,HTTP_PROXY,HTTPS_PROXY,NO_PROXY bash -ec "\
+      cd $CHERI_ROOT && git init -q qemu && cd qemu && \
+      git remote add origin https://github.com/coloredcapabilities/colored-qemu.git && \
+      git fetch -q --depth 1 origin 9bfc11d570ee1d163c1645e4f5c1ce8b79710dc4 && \
+      git checkout -q FETCH_HEAD && \
+      git apply /home/$USERNAME/patches/qemu_prism.patch && \
+      cd $CHERI_ROOT/cheribuild && \
+      ./cheribuild.py qemu --skip-update --qemu/targets=riscv64cheri-softmmu \
+          --clang-path=/usr/bin/clang-18 --clang++-path=/usr/bin/clang++-18 \
+          --clang-cpp-path=/usr/bin/clang-cpp-18 && \
+      readelf -p .comment $CHERI_ROOT/output/sdk/bin/qemu-system-riscv64cheri | grep -q 'clang version 18' && \
+      rm -rf $CHERI_ROOT/build/qemu-build $CHERI_ROOT/qemu" && \
+    apt-get purge -y clang-18 lld-18 && apt-get autoremove -y --purge && \
+    rm -f /etc/apt/sources.list.d/llvm-18.list && rm -rf /var/lib/apt/lists/*
+USER $USERNAME
+
+# The HMM (BBL / riscv-pk with the PRISM monitor), from source.
+RUN git init -q bbl && cd bbl && \
+    git remote add origin https://github.com/CTSRD-CHERI/riscv-pk.git && \
+    git fetch -q --depth 1 origin 0cb596cf6e49c0014256300b614c5cd30cb90d57 && \
+    git checkout -q FETCH_HEAD && \
+    git apply /home/$USERNAME/patches/bbl_prism.patch && \
+    cd $CHERI_ROOT/cheribuild && ./cheribuild.py bbl-baremetal-riscv64-purecap --skip-update
+
+# Juliet test suite (CWE-416 use-after-free): the fork used by PICASSO and PRISM.
+RUN git clone https://github.com/coloredcapabilities/juliet-test-suite.git juliet-test-suite-c && \
+    cd juliet-test-suite-c && git checkout bfcb081d846ddc6ccf0e1486e1f09cc00a9834a5 && \
+    cd testcases && find . -mindepth 1 -maxdepth 1 -type d ! -name 'CWE416_*' -exec rm -rf {} +
+
+# SGX-compatible runtime (trusted + untrusted), EDL generator, example enclaves.
+COPY --chown=$USERNAME:$USERNAME ./sgx-compat $CHERI_ROOT/cheritee/sgx-compat
+ENV SGX_COMPAT=$CHERI_ROOT/cheritee/sgx-compat
+ENV JULIET_TC=$CHERI_ROOT/juliet-test-suite-c/testcases
+ENV JULIET_SUP=$CHERI_ROOT/juliet-test-suite-c/testcasesupport
+RUN make -C $SGX_COMPAT/trts && \
+    for e in faulttest isolation_test stress_test hmm_abuse_test attest_test lifecycle_test churn_test host_abuse_test pvt_fuzz_test regleak_test pvt_test CryptoEnclave sgx-kmeans SGX_SQLite; do make -C $SGX_COMPAT/examples/$e; done && \
+    cd $SGX_COMPAT/examples/juliet && JULIET_TC=$JULIET_TC JULIET_SUP=$JULIET_SUP ./build_juliet.sh && \
+    test -s juliet_enclave.so && test -s juliet_app
+
+# Artifact scripts, tests and datasets last (same layout as ./Dockerfile).
+COPY --chown=$USERNAME:$USERNAME ./utils_script $CHERI_ROOT/utils_script
+COPY --chown=$USERNAME:$USERNAME ./dataset      $CHERI_ROOT/dataset
+RUN chmod +x $CHERI_ROOT/utils_script/*.sh $CHERI_ROOT/utils_script/*/*.sh
+COPY --chown=$USERNAME:$USERNAME ./utils_script/mibench   /home/$USERNAME/bench
+COPY --chown=$USERNAME:$USERNAME ./rtl_tests              /home/$USERNAME/rtl_tests
+COPY --chown=$USERNAME:$USERNAME ./utils_script/rtl_tests /home/$USERNAME/rtl
+RUN chmod +x /home/$USERNAME/rtl/*.sh /home/$USERNAME/bench/*.sh /home/$USERNAME/bench/*.py
+
+ENV SSH_PORT=10003
+WORKDIR $CHERI_ROOT
+CMD ["/bin/bash"]

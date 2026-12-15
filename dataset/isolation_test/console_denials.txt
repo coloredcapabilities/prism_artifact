@@ -1,0 +1,4 @@
+TEE CAM: DENIED (inactive) PA=0x91200000 tee_id=0 entry=3 DATA
+TEE CAM: DENIED (inactive) PA=0xd5600000 tee_id=0 entry=4 DATA
+TEE CAM: DENIED (inactive) PA=0xd5401800 tee_id=5 entry=4 DATA
+TEE CAM: DENIED (inactive) PA=0xd8600000 tee_id=0 entry=5 DATA

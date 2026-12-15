@@ -1,0 +1,708 @@
+diff -ruN -x Generated -x '*.so' -x '*_app' -x '*.o' -x '*.token' -x '*.pem' -x '*.log' -x '*.csv' -x '*.sql' -x data -x gutenberg -x .gitignore -x __pycache__ -x README.md -x LICENSE -x sqlite3.c -x sqlite3.h -x '*.db' -x select1 a/App/App.cpp b/App/App.cpp
+--- a/App/App.cpp	2026-12-19 19:11:39.745681437 +0000
++++ b/App/App.cpp	2026-12-19 19:11:39.768681415 +0000
+@@ -52,7 +52,19 @@
+ #include "rwlock.h"
+ #include "ErrorSupport.h"
+ 
+-#define ENCLAVE_NAME "libenclave.signed.so"
++#include <time.h>
++
++#include <sys/types.h>
++#include <sys/rtprio.h>
++#include <sys/mman.h>
++#include <signal.h>
++#include <stdio.h>
++
++#ifndef O_LARGEFILE
++#define O_LARGEFILE 0
++#endif
++
++#define ENCLAVE_NAME "crypto_enclave.so"
+ #define TOKEN_NAME   "Enclave.token"
+ //#define BUFFERSIZE   4096
+ #define SHA256_LEN        32
+@@ -96,6 +108,11 @@
+ 
+ int main(int argc, char* argv[])
+ {
++   //sigset_t mask, old_mask;
++   //sigfillset(&mask);
++   //pthread_sigmask(SIG_BLOCK, &mask, &old_mask);
++
++   clock_t begin = clock();
+    (void)argc;
+    (void)argv;
+ 
+@@ -131,15 +148,21 @@
+       printf("USAGE: %s -a <sha256|hmac_sha256|aes_ecb|aes_cbc> [-userkey|-randomkey <key|keylen>] -intext|-infile <input>\n", argv[0]);
+       return (-1);
+    }
++   clock_t end = clock();
++   double parse_time = (double)(end-begin)/CLOCKS_PER_SEC;
+ 
+    int updated = 0;
+-   if(SGX_SUCCESS != sgx_create_enclave(ENCLAVE_NAME, SGX_DEBUG_FLAG, &token, &updated, &global_eid, NULL))
++   begin = clock();
++   sgx_status_t status = sgx_create_enclave(ENCLAVE_NAME, 0, NULL, NULL, &global_eid, NULL);
++   end = clock();
++   double create_time = (double)(end-begin)/CLOCKS_PER_SEC;
++   if(SGX_SUCCESS != status)
+    {
+       printf("App: error, failed to create enclave.\n");
+       return (-1);
+    }
+ 
+-
++   begin = clock();
+    unsigned char buf[BUFFERSIZE+1] = {'\0'};
+    size_t len;
+    if(!strcmp(argv[2], "sha256"))
+@@ -155,7 +178,7 @@
+                close (fid);
+                return (-1);
+             }
+-            gen_sha256(global_eid, buf, len + 1);
++             gen_sha256(global_eid, buf, len);
+             memset(buf,'\0',sizeof(buf));
+          } 
+          while (len == sizeof(buf) - 1);
+@@ -176,11 +199,11 @@
+          len = strlen(argv[4]);
+          if(len < BUFFERSIZE)
+          {
+-            gen_sha256(global_eid, (unsigned char *) argv[4], len + 1);
++             gen_sha256(global_eid, (unsigned char *) argv[4], len);
+             get_sha256(global_eid, sha256_out, SHA256_LEN);
+-            printf("    App.cpp: sha256 hash: ");
+-            print_bits(sha256_out, 32);
+-            printf("\n");
++            printf("    App.cpp: sha256 hash done");
++            //print_bits(sha256_out, 32);
++            //printf("\n");
+          }
+          else
+          {
+@@ -207,12 +230,12 @@
+                printf("We do not support empty secrets\n");    
+                return(-1);
+             } 
+-            dump_key(global_eid, (unsigned char *)argv[4], strlen(argv[4]) + 1);
++             dump_key(global_eid, (unsigned char *)argv[4], strlen(argv[4]));
+             printf("    App.cpp: hmac sha256 hash  key: %s\n", argv[4] );
+          }
+ 	 else if(!strcmp(argv[3], "-randomkey"))
+          {
+-            gen_key(global_eid, (unsigned char *)argv[4], strlen(argv[4]) + 1);
++             gen_key(global_eid, (unsigned char *)argv[4], strlen(argv[4]) + 1);  /* +1: enclave atoi() needs the NUL within bounds */
+          }
+          else
+          {
+@@ -227,7 +250,7 @@
+                close (fid);
+                return (-1);
+             }
+-            gen_hmac_sha256(global_eid, buf, len + 1);
++             gen_hmac_sha256(global_eid, buf, len);
+             memset(buf,'\0',sizeof(buf));
+          }
+          while (len == sizeof(buf) - 1);
+@@ -251,12 +274,12 @@
+                printf("We do not support empty secrets\n");    
+                return(-1);
+             } 
+-            dump_key(global_eid, (unsigned char *)argv[4], strlen(argv[4]) + 1);
++             dump_key(global_eid, (unsigned char *)argv[4], strlen(argv[4]));
+             printf("    App.cpp: hmac sha256 hash  key: %s\n", argv[4] );
+          }
+ 	 else if(!strcmp(argv[3], "-randomkey"))
+          {
+-            gen_key(global_eid, (unsigned char *)argv[4], strlen(argv[4]) + 1);
++             gen_key(global_eid, (unsigned char *)argv[4], strlen(argv[4]) + 1);  /* +1: enclave atoi() needs the NUL within bounds */
+          }
+          else
+          {
+@@ -266,11 +289,11 @@
+          len = strlen(argv[6]);
+          if(len < BUFFERSIZE)
+          {
+-            gen_hmac_sha256(global_eid, (unsigned char *) argv[6], len + 1);
++             gen_hmac_sha256(global_eid, (unsigned char *) argv[6], len);
+             get_hmac_sha256(global_eid, hmac_sha256_out, HMAC_SHA256_LEN);
+-            printf("    App.cpp: hmac sha256 hash: ");
+-            print_bits(hmac_sha256_out, 32);
+-            printf("\n");
++            printf("    App.cpp: hmac sha256 hash done");
++            //print_bits(hmac_sha256_out, 32);
++            //printf("\n");
+          }
+          else
+          {
+@@ -294,7 +317,7 @@
+    {
+       if(!strcmp(argv[3], "-randomkey") && ((atoi(argv[4]) == 16) || (atoi(argv[4]) == 24) || (atoi(argv[4]) == 32) ) )
+       {
+-         gen_key(global_eid, (unsigned char *)argv[4], strlen(argv[4]) + 1);
++          gen_key(global_eid, (unsigned char *)argv[4], strlen(argv[4]) + 1);  /* +1: enclave atoi() needs the NUL within bounds */
+       }
+       else
+       {
+@@ -327,7 +350,7 @@
+          {
+             return (-1);
+          }
+-         printf("    App.cpp: aes ecb ciphertext: \n");
++          printf("    App.cpp: aes ecb encryption done \n");
+          //print_blocks(ciphertext, (n * BUFFERSIZE) + plen);
+          printf("\n");
+ 
+@@ -336,11 +359,12 @@
+          do
+          {
+             m++;
+-            decrypt_aes_ecb(global_eid, (unsigned char *)ciphertext + (m * BUFFERSIZE), BUFFERSIZE + 1, (unsigned char *)plaintext + (m * BUFFERSIZE), BUFFERSIZE);
++             decrypt_aes_ecb(global_eid, (unsigned char *)ciphertext + (m * BUFFERSIZE), BUFFERSIZE, (unsigned char *)plaintext + (m * BUFFERSIZE), BUFFERSIZE);
+          } while(m < n - 1);
+          m++;
+-         decrypt_aes_ecb(global_eid, (unsigned char *)ciphertext + (m * BUFFERSIZE),  plen + 1, (unsigned char *)plaintext + (m * BUFFERSIZE), len);
+-         printf("%s\n", plaintext);
++          decrypt_aes_ecb(global_eid, (unsigned char *)ciphertext + (m * BUFFERSIZE),  plen, (unsigned char *)plaintext + (m * BUFFERSIZE), len);
++         //printf("%s\n", plaintext);
++	 printf("App.cpp: aes ec decryption done \n");
+ 
+       }
+       else if(!strcmp(argv[5], "-intext"))
+@@ -358,12 +382,12 @@
+             ciphertext = (unsigned char *) malloc(plen * sizeof(unsigned char));
+             memset(ciphertext, '\0', plen);
+             encrypt_aes_ecb(global_eid, (unsigned char *) argv[6], len + 1, ciphertext, plen);
+-            printf("    App.cpp: aes ecb ciphertext: \n");
+-            print_blocks(ciphertext, plen);
+-            printf("\n");
+-            decrypt_aes_ecb(global_eid, ciphertext, plen + 1, plaintext, len);
+-            printf("    App.cpp: aes ecb plaintext: \n");
+-            printf("%s\n", plaintext);
++            printf("    App.cpp: aes ecb encryption done\n");
++            //print_blocks(ciphertext, plen);
++            //printf("\n");
++             decrypt_aes_ecb(global_eid, ciphertext, plen, plaintext, len);
++            printf("    App.cpp: aes ecb decryption done\n");
++            //printf("%s\n", plaintext);
+          }
+          else
+          {
+@@ -382,7 +406,7 @@
+    {
+       if(!strcmp(argv[3], "-randomkey") && ((atoi(argv[4]) == 16) || (atoi(argv[4]) == 24) || (atoi(argv[4]) == 32)))
+       {
+-         gen_key(global_eid, (unsigned char *)argv[4], strlen(argv[4]) + 1);
++          gen_key(global_eid, (unsigned char *)argv[4], strlen(argv[4]) + 1);  /* +1: enclave atoi() needs the NUL within bounds */
+       }
+       else if(!strcmp(argv[3], "-userkey") && ((strlen(argv[4]) == 16) || (strlen(argv[4]) == 24) || (strlen(argv[4]) == 32)))
+       {
+@@ -391,8 +415,8 @@
+             printf("We do not support empty secrets\n");    
+             return(-1);
+          } 
+-         dump_key(global_eid, (unsigned char *)argv[4], strlen(argv[4]) + 1);
+-         printf("    App.cpp: hmac sha256 hash  key: %s\n", argv[4] );
++          dump_key(global_eid, (unsigned char *)argv[4], strlen(argv[4]));
++          printf("    App.cpp: hmac sha256 hash key: %s\n", argv[4] );
+       }
+       else
+       {
+@@ -425,7 +449,7 @@
+          {
+             return (-1);
+          }
+-         printf("    App.cpp: aes cbc ciphertext: \n");
++          printf("    App.cpp: aes cbc encryption done \n");
+          //print_blocks(ciphertext, (n * BUFFERSIZE) + plen);
+          printf("\n");
+ 
+@@ -434,11 +458,12 @@
+          do
+          {
+             m++;
+-            decrypt_aes_cbc(global_eid, (unsigned char *)ciphertext + (m * BUFFERSIZE), BUFFERSIZE + 1, (unsigned char *)plaintext + (m * BUFFERSIZE), BUFFERSIZE);
++             decrypt_aes_cbc(global_eid, (unsigned char *)ciphertext + (m * BUFFERSIZE), BUFFERSIZE, (unsigned char *)plaintext + (m * BUFFERSIZE), BUFFERSIZE);
+          } while(m < n - 1);
+          m++;
+-         decrypt_aes_cbc(global_eid, (unsigned char *)ciphertext + (m * BUFFERSIZE),  plen + 1, (unsigned char *)plaintext + (m * BUFFERSIZE), len);
++          decrypt_aes_cbc(global_eid, (unsigned char *)ciphertext + (m * BUFFERSIZE),  plen, (unsigned char *)plaintext + (m * BUFFERSIZE), len);
+ //         printf("%s\n", plaintext);
++         printf("Aes cbc decryption done\n");
+ 
+          
+       }
+@@ -457,12 +482,12 @@
+             ciphertext = (unsigned char *) malloc(plen * sizeof(unsigned char));
+             memset(ciphertext, '\0', plen);
+             encrypt_aes_cbc(global_eid, (unsigned char *) argv[6], len + 1, ciphertext, plen);
+-            printf("    App.cpp: aes cbc ciphertext: \n");
+-            print_blocks(ciphertext, plen);
++            printf("    App.cpp: aes cbc encryption done\n");
++            //print_blocks(ciphertext, plen);
+             printf("\n");
+-            decrypt_aes_cbc(global_eid, ciphertext, plen + 1, plaintext, len);
+-            printf("    App.cpp: aes cbc plaintext: \n");
+-            printf("%s\n", plaintext);
++             decrypt_aes_cbc(global_eid, ciphertext, plen, plaintext, len);
++            printf("    App.cpp: aes cbc decryption done\n");
++            //printf("%s\n", plaintext);
+          }
+          else
+          {
+@@ -476,11 +501,30 @@
+          return (-1);
+       }
+    }
++    end = clock();
++    double exec_time = (double)(end-begin)/CLOCKS_PER_SEC;
+   
++    printf("Attempting sgx_destroy_enclave()\n");
++    begin = clock();
+     if(SGX_SUCCESS != sgx_destroy_enclave(global_eid))
+     {
+         printf("App: error, failed to destroy enclave.\n");
+     }    
++    end = clock();
++    printf("Done...\n Printing timing results and writing to file...\n");
++    double destroy_time = (double)(end-begin)/CLOCKS_PER_SEC;
++    double total_time = parse_time + create_time + exec_time + destroy_time;
++    printf("%s, %f, %f, %f, %f\n", argv[2], create_time, exec_time+parse_time, destroy_time, total_time);
++
++    FILE* file = fopen("./sgx_timing.csv", "a");
++    if(file != NULL){
++        fprintf(file, "%s, %f, %f, %f, %f\n", argv[2], create_time, exec_time+parse_time, destroy_time, total_time);
++    } else {
++        printf("Cannot open file\n");
++    }
++    fclose(file);
++
++    //pthread_sigmask(SIG_SETMASK, &old_mask, NULL);
+ 
+     return (0);
+ }
+diff -ruN -x Generated -x '*.so' -x '*_app' -x '*.o' -x '*.token' -x '*.pem' -x '*.log' -x '*.csv' -x '*.sql' -x data -x gutenberg -x .gitignore -x __pycache__ -x README.md -x LICENSE -x sqlite3.c -x sqlite3.h -x '*.db' -x select1 a/App/app.h b/App/app.h
+--- a/App/app.h	2026-12-19 19:11:39.745681437 +0000
++++ b/App/app.h	2026-12-19 19:11:39.768681415 +0000
+@@ -1,7 +1,7 @@
+ #ifndef APP_H_INCLUDED
+ #define APP_H_INCLUDED
+ 
+-#define BUFFERSIZE 1048576
++#define BUFFERSIZE 8192
+ 
+ 
+ 
+diff -ruN -x Generated -x '*.so' -x '*_app' -x '*.o' -x '*.token' -x '*.pem' -x '*.log' -x '*.csv' -x '*.sql' -x data -x gutenberg -x .gitignore -x __pycache__ -x README.md -x LICENSE -x sqlite3.c -x sqlite3.h -x '*.db' -x select1 a/Enclave/Enclave.cpp b/Enclave/Enclave.cpp
+--- a/Enclave/Enclave.cpp	2026-12-19 19:11:39.747681435 +0000
++++ b/Enclave/Enclave.cpp	2026-12-19 19:11:39.769681414 +0000
+@@ -273,9 +273,7 @@
+ static int sha256_compress(hash_state * md, unsigned char *buf)
+ {
+     int err;
+-	printf("ran!\n");
+     err = _sha256_compress(md, buf);
+-	printf("ran %d!\n", err);
+ //    burn_stack(sizeof(ulong32) * 74);
+     return err;
+ }
+@@ -1121,9 +1119,9 @@
+ 
+ void dump_key(unsigned char *secret, size_t len)
+ {
+-   if(len > 1)
++   if(len > 0)
+    {
+-       keylen = len - 1;
++        keylen = len;
+        key = (unsigned char *) malloc((keylen+1) * sizeof(unsigned char));
+        memset(key, '\0', keylen+1);
+        memcpy(key, secret, keylen);
+@@ -1391,14 +1389,14 @@
+       sha256_init(&state);
+    }	
+ 
+-   err = sha256_process(&state, plaintext, len-1);
++   err = sha256_process(&state, plaintext, len);
+    if(err != 0)
+    {
+       printf("Enclave.cpp: Error process hmac with sha256 hash!\n");
+    }
+ 
+ 
+-   if(len < BUFFERSIZE + 1)
++   if(len < BUFFERSIZE)
+    {
+       init = 0;
+       err = sha256_done(&state, sha256_out);
+@@ -1457,13 +1455,13 @@
+       }
+    }
+ 
+-   err = hmac_process(&hmac, plaintext, len-1);
++   err = hmac_process(&hmac, plaintext, len);
+    if (err != 0)
+    {
+       printf("Enclave.cpp: Error process hmac with sha256 hash!\n");
+    }
+ 
+-   if(len < BUFFERSIZE + 1)
++   if(len < BUFFERSIZE)
+    {
+       init = 0;
+       err = hmac_done(&hmac, hmac_sha256_out, &hmac_sha256_len);
+diff -ruN -x Generated -x '*.so' -x '*_app' -x '*.o' -x '*.token' -x '*.pem' -x '*.log' -x '*.csv' -x '*.sql' -x data -x gutenberg -x .gitignore -x __pycache__ -x README.md -x LICENSE -x sqlite3.c -x sqlite3.h -x '*.db' -x select1 a/Makefile b/Makefile
+--- a/Makefile	2026-12-19 19:11:39.747681435 +0000
++++ b/Makefile	2026-12-19 19:11:39.769681414 +0000
+@@ -1,222 +1,92 @@
++# Makefile — PRISM SGX-compat enclave template
+ #
+-# Copyright (C) 2011-2016 Intel Corporation. All rights reserved.
+-#
+-# Redistribution and use in source and binary forms, with or without
+-# modification, are permitted provided that the following conditions
+-# are met:
+-#
+-#   * Redistributions of source code must retain the above copyright
+-#     notice, this list of conditions and the following disclaimer.
+-#   * Redistributions in binary form must reproduce the above copyright
+-#     notice, this list of conditions and the following disclaimer in
+-#     the documentation and/or other materials provided with the
+-#     distribution.
+-#   * Neither the name of Intel Corporation nor the names of its
+-#     contributors may be used to endorse or promote products derived
+-#     from this software without specific prior written permission.
+-#
+-# THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+-# "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+-# LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+-# A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+-# OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+-# SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+-# LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+-# DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+-# THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+-# (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+-# OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+-#
+-#
+-
+-####### SGX SDK Settings ########
+-
+-SGX_SDK ?= /opt/intel/sgxsdk
+-SGX_MODE ?= SIM
+-SGX_ARCH ?= x64
+-
+-ifeq ($(shell getconf LONG_BIT), 32)
+-	SGX_ARCH := x86
+-else ifeq ($(findstring -m32, $(CXXFLAGS)), -m32)
+-	SGX_ARCH := x86
+-endif
+-
+-CRYPT_COMMON_CFLAGS := -Wno-write-strings
+-
+-ifeq ($(SGX_ARCH), x86)
+-	SGX_COMMON_CFLAGS := -m32
+-	SGX_LIBRARY_PATH := $(SGX_SDK)/lib
+-	SGX_ENCLAVE_SIGNER := $(SGX_SDK)/bin/x86/sgx_sign
+-	SGX_EDGER8R := $(SGX_SDK)/bin/x86/sgx_edger8r
+-else
+-	SGX_COMMON_CFLAGS := -m64
+-	SGX_LIBRARY_PATH := $(SGX_SDK)/lib64
+-	SGX_ENCLAVE_SIGNER := $(SGX_SDK)/bin/x64/sgx_sign
+-	SGX_EDGER8R := $(SGX_SDK)/bin/x64/sgx_edger8r
+-endif
+-
+-ifeq ($(SGX_DEBUG), 1)
+-ifeq ($(SGX_PRERELEASE), 1)
+-$(error Cannot set SGX_DEBUG and SGX_PRERELEASE at the same time!!)
+-endif
+-endif
+-
+-ifeq ($(SGX_DEBUG), 1)
+-	SGX_COMMON_CFLAGS += -O0 -g
+-else
+-	SGX_COMMON_CFLAGS += -O2
+-endif
+-
+-######## App Settings ########
+-
+-ifneq ($(SGX_MODE), HW)
+-	Urts_Library_Name := sgx_urts_sim
+-else
+-	Urts_Library_Name := sgx_urts
+-endif
+-
+-App_Cpp_Files := $(wildcard App/*.cpp)
+-App_Include_Paths := -I$(SGX_SDK)/include -I./Common
+-
+-App_Compile_CFlags := -fPIC -Wno-attributes $(App_Include_Paths)
+-# Three configuration modes - Debug, prerelease, release
+-#   Debug - Macro DEBUG enabled.
+-#   Prerelease - Macro NDEBUG and EDEBUG enabled.
+-#   Release - Macro NDEBUG enabled.
+-ifeq ($(SGX_DEBUG), 1)
+-        App_Compile_CFlags += -DDEBUG -UNDEBUG -UEDEBUG
+-else ifeq ($(SGX_PRERELEASE), 1)
+-        App_Compile_CFlags += -DNDEBUG -DEDEBUG -UDEBUG
+-else
+-        App_Compile_CFlags += -DNDEBUG -UEDEBUG -UDEBUG
+-endif
+-
+-App_Compile_CXXFlags := -std=c++0x $(App_Compile_CFlags)
+-App_Link_Flags := -L$(SGX_LIBRARY_PATH) -l$(Urts_Library_Name) -lpthread
+-
+-ifneq ($(SGX_MODE), HW)
+-	App_Link_Flags += -lsgx_uae_service_sim
+-else
+-	App_Link_Flags += -lsgx_uae_service
+-endif
+-
+-Gen_Untrusted_Source := App/Enclave_u.c
+-Gen_Untrusted_Object := App/Enclave_u.o
+-
+-App_Objects := $(Gen_Untrusted_Object) $(App_Cpp_Files:.cpp=.o)
+-
+-App_Name := app
+-
+-
+-######## Enclave Settings ########
+-
+-ifneq ($(SGX_MODE), HW)
+-	Trts_Library_Name := sgx_trts_sim
+-	Service_Library_Name := sgx_tservice_sim
+-else
+-	Trts_Library_Name := sgx_trts
+-	Service_Library_Name := sgx_tservice
+-endif
+-Crypto_Library_Name := sgx_tcrypto
+-
+-Enclave_Cpp_Files := $(wildcard Enclave/*.cpp)
+-
+-Enclave_Include_Paths := -I$(SGX_SDK)/include -I$(SGX_SDK)/include/tlibc -I$(SGX_SDK)/include/stlport -I./Common
+-
+-Enclave_Compile_CFlags := -nostdinc -ffreestanding -fvisibility=hidden -fpie \
+-			 $(Enclave_Include_Paths)
+-Enclave_Compile_CXXFlags := -nostdinc++ -std=c++03 $(Enclave_Compile_CFlags)
+-
+-# To generate a proper enclave, it is recommended to follow below guideline to link the trusted libraries:
+-#    1. Link sgx_trts with the `--whole-archive' and `--no-whole-archive' options,
+-#       so that the whole content of trts is included in the enclave.
+-#    2. For other libraries, you just need to pull the required symbols.
+-#       Use `--start-group' and `--end-group' to link these libraries.
+-# Do NOT move the libraries linked with `--start-group' and `--end-group' within `--whole-archive' and `--no-whole-archive' options. 
+-# Otherwise, you may get some undesirable errors.
+-Enclave_Link_Flags := -Wl,--no-undefined -nostdlib -nodefaultlibs -nostartfiles -L$(SGX_LIBRARY_PATH) \
+-	-Wl,--whole-archive -l$(Trts_Library_Name) -Wl,--no-whole-archive \
+-	-Wl,--start-group -lsgx_tstdc -lsgx_tstdcxx -l$(Crypto_Library_Name) -l$(Service_Library_Name) -Wl,--end-group \
+-	-Wl,--version-script=Enclave/Enclave.lds -Wl,-Bstatic -Wl,-Bsymbolic -Wl,--no-undefined \
+-        -Wl,-pie,-eenclave_entry -Wl,--export-dynamic -Wl,--defsym,__ImageBase=0
+-
+-Enclave_Cpp_Objects := $(Enclave_Cpp_Files:.cpp=.o)
+-Gen_Trusted_Source := Enclave/Enclave_t.c
+-Gen_Trusted_Object := Enclave/Enclave_t.o
+-
+-Enclave_Objects := $(Gen_Trusted_Object) $(Enclave_Cpp_Files:.cpp=.o)
+-
+-Enclave_Name := libenclave.so
+-Signed_Enclave_Name := libenclave.signed.so
+-Enclave_Config_File := Enclave/Enclave.config.xml
+-
+-ifeq ($(SGX_MODE), HW)
+-ifneq ($(SGX_DEBUG), 1)
+-ifneq ($(SGX_PRERELEASE), 1)
+-Build_Mode = HW_RELEASE
+-endif
+-endif
+-endif
+-
+-ifeq ($(Build_Mode), HW_RELEASE)
+-all: $(App_Name) $(Enclave_Name)
+-	@echo "The project has been built in release hardware mode."
+-	@echo "Please sign the $(Enclave_Name) first with your signing key before you run the $(App_Name) to launch and access the enclave."
+-	@echo "To sign the enclave use the command:"
+-	@echo "   $(SGX_ENCLAVE_SIGNER) sign -key <your key> -enclave $(Enclave_Name) -out <$(Signed_Enclave_Name)> -config $(Enclave_Config_File)"
+-	@echo "You can also sign the enclave using an external signing tool."
+-	@echo "To build the project in simulation mode set SGX_MODE=SIM. To build the project in prerelease mode set SGX_PRERELEASE=1 and SGX_MODE=HW."
+-else
+-all: $(App_Name) $(Signed_Enclave_Name)
+-	@echo "Build $(App_Name) [$(SGX_MODE)|$(SGX_ARCH)] Success!"
+-	@echo "Please RUN the project with command:"
+-	@echo "    $(App_Name)"
+-endif
+-
+-######## App Objects ########
+-
+-$(Gen_Untrusted_Source): $(SGX_EDGER8R) Enclave/Enclave.edl
+-	@cd App && $(SGX_EDGER8R) --untrusted ../Enclave/Enclave.edl --search-path $(SGX_SDK)/include
+-	@echo "GEN  =>  $@"
+-
+-$(Gen_Untrusted_Object): $(Gen_Untrusted_Source)
+-	@$(CC) $(SGX_COMMON_CFLAGS) $(App_Compile_CFlags) $(CRYPT_COMMON_CFLAGS) -c $< -o $@
+-	@echo "CC   <=  $<"
+-
+-App/%.o: App/%.cpp
+-	@$(CXX) $(SGX_COMMON_CFLAGS) $(App_Compile_CXXFlags) $(CRYPT_COMMON_CFLAGS) -c $< -o $@
+-	@echo "CXX  <=  $<"
+-
+-$(App_Name): $(App_Objects)
+-	@$(CXX) $(SGX_COMMON_CFLAGS) $(CRYPT_COMMON_CFLAGS) $^ -o $@ $(App_Link_Flags)
+-	@echo "LINK =>  $@"
+-
+-
+-######## Enclave Objects ########
+-
+-$(Gen_Trusted_Source): $(SGX_EDGER8R) Enclave/Enclave.edl
+-	@cd Enclave && $(SGX_EDGER8R) --trusted Enclave.edl --search-path $(SGX_SDK)/include
+-	@echo "GEN  =>  $@"
+-$(Gen_Trusted_Object): $(Gen_Trusted_Source)
+-	@$(CC) $(SGX_COMMON_CFLAGS) $(Enclave_Compile_CFlags) $(CRYPT_COMMON_CFLAGS) -c $< -o $@
+-	@echo "CC   <=  $<"
+-
+-Enclave/%.o: Enclave/%.cpp 
+-	@$(CXX) $(SGX_COMMON_CFLAGS) $(Enclave_Compile_CXXFlags) $(CRYPT_COMMON_CFLAGS) -c $< -o $@
+-	@echo "CXX  <=  $<"
+-
+-$(Enclave_Name): $(Enclave_Objects)
+-	@$(CXX) $(SGX_COMMON_CFLAGS) $(Enclave_Objects) $(CRYPT_COMMON_CFLAGS) -o $@ $(Enclave_Link_Flags)
+-	@echo "LINK =>  $@"
+-
+-$(Signed_Enclave_Name): $(Enclave_Name)
+-	@$(SGX_ENCLAVE_SIGNER) sign -key Enclave/Enclave_private.pem -enclave $(Enclave_Name) -out $@ -config $(Enclave_Config_File)
+-	@echo "SIGN =>  $@"
+-
+-
+-######### clean up ########
+-.PHONY: clean
++# To create a new enclave project:
++#   1. Copy this directory
++#   2. Edit Enclave/Enclave.edl (define ECALLs/OCALLs)
++#   3. Edit Enclave/Enclave.c (implement ECALL logic)
++#   4. Edit App/App.c (host application)
++#   5. make && make install
++#
++# Usage:
++#   make           — build enclave + host app
++#   make install   — copy to QEMU rootfs
++#   make clean
++
++# ---- Configuration (edit these) ----
++
++ENCLAVE_NAME = crypto_enclave
++APP_NAME     = crypto_app
++
++# Add -DHEAP_SIZE=0x20000 to increase enclave heap (default: 64KB)
++EXTRA_CFLAGS = -DLTC_CLEAN_STACK
++
++ARCH       = riscv64-purecap
++CCC        = ${HOME}/cheri/cheribsd/tests_programs/ccc
++SGX_COMPAT = ../..
++EDL_TOOL   = $(SGX_COMPAT)/edl/edl_codegen.py
++GEN_DIR    = Generated
++ROOTFS     = ${HOME}/cheri/output/rootfs-riscv64-purecap
++
++TEE_TESTS    = ${HOME}/cheri/cheribsd/tests_programs
++CINVOKE_ASM  =   # legacy tests_programs/tee_cinvoke_asm.S removed 2026-12-15 (tee_cinvoke was unused)
++CINVOKE_ECALL_ASM = $(SGX_COMPAT)/urts/tee_cinvoke_ecall.S
++
++# ---- Flags ----
++
++CFLAGS_COMMON = -O2 -g -Wall -Wcheri $(EXTRA_CFLAGS)
++ENCLAVE_LD    = $(SGX_COMPAT)/trts/enclave.ld
++# include/tlibc first: the SGX SDK's stdio view (no printf prototype), so the
++# enclave's own `void printf()` on top of its print OCALL compiles as on SGX.
++CFLAGS_ENC    = $(CFLAGS_COMMON) -fPIC -shared -fvisibility=hidden -I$(SGX_COMPAT)/include/tlibc \
++                -I$(SGX_COMPAT)/include -I$(SGX_COMPAT)/trts -I$(GEN_DIR) \
++                -I./Common \
++                -Wl,-Bsymbolic,-T,$(ENCLAVE_LD) -nostdlib \
++                -I${HOME}/cheri/output/sdk/sysroot-riscv64-purecap/usr/include/c++/v1 
++
++CFLAGS_HOST   = $(CFLAGS_COMMON) -I$(SGX_COMPAT)/include -I$(GEN_DIR) -I./Common
++
++# ---- Trusted runtime library ----
++# All runtime components (malloc, trampoline, math, crypto, stubs) are in libenclave_rt.a.
++# Rebuild with: cd $(SGX_COMPAT)/trts && make clean && make
++ENCLAVE_LIBS = $(SGX_COMPAT)/trts/lib/libenclave_rt.a
++
++.PHONY: all generate clean install
++
++all: generate $(ENCLAVE_NAME).so $(APP_NAME)
++
++# ---- EDL code generation ----
++
++generate: Enclave/Enclave.edl
++	python3 $(EDL_TOOL) $< --output-dir $(GEN_DIR) --enclave_c_or_cxx cxx --pvt-report
++
++# ---- Enclave (.so) ----
++
++$(ENCLAVE_NAME).so: generate Enclave/Enclave.cpp $(GEN_DIR)/Enclave_t.cpp $(ENCLAVE_LIBS)
++	$(CCC) $(ARCH) $(CFLAGS_ENC) -o $@ \
++		Enclave/Enclave.cpp \
++		$(GEN_DIR)/Enclave_t.cpp \
++		-L$(SGX_COMPAT)/trts/lib -lenclave_rt \
++		-lmd -lcrypto
++
++# ---- Host app ----
++
++$(APP_NAME): generate App/App.cpp $(GEN_DIR)/Enclave_u.cpp \
++             $(SGX_COMPAT)/urts/sgx_urts.c  $(CINVOKE_ECALL_ASM)
++	$(CCC) $(ARCH) $(CFLAGS_HOST) -o $@ \
++		App/App.cpp \
++		$(GEN_DIR)/Enclave_u.cpp \
++		$(SGX_COMPAT)/urts/sgx_urts.c \
++		$(CINVOKE_ECALL_ASM) -ldl -lc++
++
++# ---- Install to rootfs ----
++
++install: all
++	mkdir -p $(ROOTFS)/root/$(ENCLAVE_NAME)
++	cp $(APP_NAME) $(ENCLAVE_NAME).so $(ROOTFS)/root/$(ENCLAVE_NAME)/
++	cp $(APP_NAME) $(ENCLAVE_NAME).so ~/cheri/test_data/
+ 
++# ---- Clean ----
+ 
+ clean:
+-	@rm -f $(App_Name) $(App_Objects) $(Enclave_Name) $(Enclave_Objects) App/Enclave_u.* Enclave/Enclave_t.* $(Signed_Enclave_Name)
++	rm -f $(APP_NAME) $(ENCLAVE_NAME).so
++	rm -rf $(GEN_DIR)
+diff -ruN -x Generated -x '*.so' -x '*_app' -x '*.o' -x '*.token' -x '*.pem' -x '*.log' -x '*.csv' -x '*.sql' -x data -x gutenberg -x .gitignore -x __pycache__ -x README.md -x LICENSE -x sqlite3.c -x sqlite3.h -x '*.db' -x select1 a/run_all.sh b/run_all.sh
+--- a/run_all.sh	1970-01-01 00:00:00.000000000 +0000
++++ b/run_all.sh	2026-12-19 19:11:39.774681409 +0000
+@@ -0,0 +1,34 @@
++### pulled from the repo: https://github.com/hmofrad/CryptoEnclave
++echo "======= SHA256 ======+"
++echo "-- Input text"
++ LD_LIBRARY_PATH=. ./crypto_app -a sha256 -intext "the quick brown fox jumps over the lazy dog"
++
++echo "-- Input file"
++ LD_LIBRARY_PATH=. ./crypto_app -a sha256 -infile gutenberg/out.txt
++
++echo "======= HMAC256 ======="
++echo "-- Input text + input key"
++ LD_LIBRARY_PATH=. ./crypto_app -a hmac_sha256 -userkey "password" -intext "the quick brown fox jumps over the lazy dog"
++
++echo "-- Input text + random key"
++LD_LIBRARY_PATH=. ./crypto_app -a hmac_sha256 -randomkey 8 -intext "the quick brown fox jumps over the lazy dog"
++
++echo "-- Input file + input key"
++LD_LIBRARY_PATH=. ./crypto_app -a hmac_sha256 -userkey "password" -infile gutenberg/out.txt
++
++echo "-- Input file + random key"
++LD_LIBRARY_PATH=. ./crypto_app -a hmac_sha256 -randomkey 8 -infile gutenberg/out.txt
++
++echo "======= AES ECB ======"
++echo "-- Input text + random key"
++LD_LIBRARY_PATH=. ./crypto_app -a aes_ecb -randomkey 16 -intext "the quick brown fox jumps over the lazy dog"
++
++echo "-- Input file + random key"
++LD_LIBRARY_PATH=. ./crypto_app -a aes_ecb -randomkey 16 -infile gutenberg/4300-0.txt
++
++echo "======= AES CBC ======="
++echo "-- Input text + random key"
++LD_LIBRARY_PATH=. ./crypto_app -a aes_cbc -randomkey 16 -intext "the quick brown fox jumps over the lazy dog"
++
++echo "-- Input file + random key"
++LD_LIBRARY_PATH=. ./crypto_app -a aes_cbc -randomkey 16 -infile gutenberg/4300-0.txt

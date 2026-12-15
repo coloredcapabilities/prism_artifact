@@ -1,0 +1,17 @@
+enclave {
+    trusted {
+        /* Each ECALL loads a distinct canary into every integer register it
+         * may legally clobber (plus a tagged capability in cs1 where it can)
+         * and then leaves the enclave through one exit path. The host dumps
+         * the register file at the return sentry and checks that only a0
+         * (and a1 = mcause on a fault) carry anything. */
+        public uint64_t ecall_canary_return(void);    /* normal texit */
+        public uint64_t ecall_canary_ocall(void);     /* __tee_ocall_exit, then resume */
+        public void     ecall_canary_abort(void);     /* abort() -> 0xDEAD exit */
+        public uint64_t ecall_canary_spin(uint64_t iters); /* timer interrupt(s), HMM checkpoint */
+        public void     ecall_canary_fault(void);     /* CHERI fault -> HMM terminal exit */
+    };
+    untrusted {
+        void ocall_ping(void);
+    };
+};

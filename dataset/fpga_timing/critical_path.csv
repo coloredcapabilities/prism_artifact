@@ -1,0 +1,4 @@
+design,cores,clock_period_ns,wns_ns,critical_path_ns,fmax_est_mhz,lut_as_logic,registers,vivado_run
+CHERI-Toooba baseline,2,40,4.643,35.357,28.28,688096,419300,soc_bluespec_p3_cheri_baseline_two_cores/impl_1
+PICASSO,2,40,1.365,38.635,25.88,717264,444820,soc_bluespec_p3_colored_cap_artifact/impl_1
+PRISM (optimised HAM),2,40,0.819,39.181,25.52,769597,458542,soc_bluespec_p3_prism_optimised/impl_1

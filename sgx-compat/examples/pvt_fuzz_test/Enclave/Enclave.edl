@@ -1,0 +1,26 @@
+/* Enclave.edl — PVT fuzz test enclave interface */
+
+enclave {
+    trusted {
+        /* ECALLs: functions the host can call into the enclave */
+        public int fuzz_round(unsigned long seed, unsigned long n_ops,
+                              [out] unsigned long *max_live_bytes,
+                              [out] unsigned long *ops_completed);
+        public int uaf_setup(size_t size);
+        public int uaf_read(void);
+        public int uaf_write(void);
+        public int uaf_realloc_probe(void);
+        public int double_free(size_t size);
+        public int heap_exhaustion([out] int *iters_to_null, [out] int *realloc_ok);
+        public int ping(void);
+        /* diagnostics: largest power-of-two malloc that still succeeds, and how
+         * often malloc returned NULL during the fuzz rounds */
+        public int big_blocks(unsigned long size, int count, [out] int *n_ok);
+        public int heap_probe([out] unsigned long *largest_ok, [out] unsigned long *malloc_nulls);
+    };
+
+    untrusted {
+        /* OCALLs: functions the enclave can call out to the host */
+        void print_message([string, in] const char *str);
+    };
+};

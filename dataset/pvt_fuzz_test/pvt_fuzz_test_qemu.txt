@@ -1,0 +1,18 @@
+=== PRISM PVT fuzz test ===
+Enclave created (eid=0x148000)
+[1] random malloc/free/realloc 4x3000 ops, patterns intact (max live 495877 bytes) : PASS
+[2] no overlapping or untagged allocations in 4 rounds : PASS
+[3] UAF probes: 16/4096/70000 read + 256 write + realloc all fault : PASS
+[4] double free: safe no-op, enclave usable : PASS
+[enclave] [heap] enclave_mmap: static arena exhausted, returning MFAIL
+[enclave] [pvt] malloc_temporal: _raw_malloc returned NULL (heap OOM)
+    (heap_exhaustion: status=0x0 ret=0 iters=2 realloc_ok=1 faults=5 cause=0x1c)
+[5] heap exhaustion: NULL after 2 x 64KB (<=40), realloc OK : PASS
+[enclave] [heap] enclave_mmap: static arena exhausted, returning MFAIL
+[enclave] [pvt] malloc_temporal: _raw_malloc returned NULL (heap OOM)
+    (heap probe: largest malloc now 65536 bytes; malloc returned NULL 0 times during fuzz)
+[6] enclave still usable (ping=42) : PASS
+Summary: 6 passed, 0 failed
+colours used: 1
+=== ALL PASS ===
+app exit=0

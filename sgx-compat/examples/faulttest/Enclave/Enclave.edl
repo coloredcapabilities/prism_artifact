@@ -1,0 +1,20 @@
+/* Enclave.edl — fault-handler validation interface.
+ *
+ * ecall_benign : runs cleanly, returns normally (control case).
+ * ecall_fault  : deliberately dereferences out of bounds to raise a CHERI
+ *                fault inside the enclave, exercising the HMM's synchronous
+ *                fault path (tee_enclave_fault): CAM deactivate + register
+ *                scrub + return to host with TEE_FAULT_MAGIC.
+ */
+
+enclave {
+    trusted {
+        public void ecall_benign(void);
+        public void ecall_fault(void);
+        public void ecall_touch(uint64_t off);
+    };
+
+    untrusted {
+        void print_message([string, in] const char *str);
+    };
+};

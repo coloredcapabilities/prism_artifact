@@ -1,0 +1,22 @@
+/* Enclave.edl — Stress test for asynchronous exits, OCALLs, and heap churn.
+ *
+ * Tests:
+ *   - Asynchronous interrupt exits/resumes during enclave execution
+ *   - OCALL round trips (enclave → host → enclave)
+ *   - Heap allocation/deallocation stability
+ *   - Enclave destroy and re-create (colour retirement)
+ */
+
+enclave {
+    trusted {
+        public void ecall_noop(void);
+        public void ecall_compute(uint64_t iters, uint64_t seed, [out] uint64_t *result);
+        public void ecall_ocall_storm(uint64_t n, [out] uint64_t *mismatches);
+        public void ecall_malloc_churn(uint64_t n, [out] uint64_t *bad);
+    };
+
+    untrusted {
+        void ocall_ping(uint64_t v, [out] uint64_t *r);
+        void ocall_print([string, in] const char *s);
+    };
+};
